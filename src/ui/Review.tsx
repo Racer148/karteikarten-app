@@ -5,20 +5,12 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Clock } from "../core/clock";
-import type { Card, ParsedNote } from "../core/parser";
+import type { Card, ParsedNote, Question } from "../core/parser";
 import { Response as Rating } from "../core/scheduler";
 import { Session } from "../core/session";
 import type { SrSettings } from "../core/settings";
 import type { PendingReview } from "../core/writer";
 import { hydrateImages, renderMarkdown, type CachingImageResolver } from "../render/markdown";
-
-/**
- * The plugin asks a cloze with this span (QuestionTypeClozeFormatter.asking, see
- * core/parser.ts); every cloze card's front has one, other card types never get one.
- * The parser keeps the card type to itself, so the UI recognises clozes by it.
- */
-const CLOZE_ASKING = /<span style='color:#2196f3'>\[[\s\S]*?\]<\/span>/;
-export const isClozeCard = (card: Card) => CLOZE_ASKING.test(card.front);
 
 /**
  * The card's Markdown as the plugin shows it. Front: the front, leading space trimmed.
@@ -29,8 +21,27 @@ function cardHtml(card: Card, path: string, revealed: boolean): string {
   const front = () => renderMarkdown(card.front.trimStart(), path).html;
   const back = () => renderMarkdown(card.back, path).html;
   if (!revealed) return front();
-  if (isClozeCard(card)) return back();
+  if (card.isCloze) return back();
   return `${front()}<hr>${back()}`;
+}
+
+/**
+ * The line above the card (ContextSectionComponent._formatQuestionContextText): the note's
+ * name, then the headings above the question, joined by " > ". A heading that is a whole
+ * wikilink shows its alias, or the link target if it has none.
+ */
+export function contextText(path: string, question: Question): string {
+  const file = path.slice(path.lastIndexOf("/") + 1);
+  const dot = file.lastIndexOf(".");
+  let result = dot > 0 ? file.slice(0, dot) : file;
+  for (let context of question.context) {
+    if (context.startsWith("[[") && context.endsWith("]]")) {
+      context = context.replace("[[", "").replace("]]", "");
+      if (context.includes("|")) context = context.split("|")[1]!;
+    }
+    result += " > " + context;
+  }
+  return result;
 }
 
 /** Plugin order of the rating buttons. */
@@ -62,7 +73,11 @@ export function Review(props: {
   const [revealed, setRevealed] = useState(false);
   const [tick, setTick] = useState(0);
   const cardEl = useRef<HTMLDivElement>(null);
+  const sheetEl = useRef<HTMLElement>(null);
+  const doneEl = useRef<HTMLButtonElement>(null);
   const scrollEl = useRef<HTMLDivElement>(null);
+  /** After "Antwort zeigen" or a rating the focus moves to what is shown next. */
+  const moveFocus = useRef(false);
   const propsRef = useRef(props);
   propsRef.current = props;
 
@@ -79,6 +94,13 @@ export function Review(props: {
     void hydrateImages(el, current.path, resolver);
     // Only a new card or the answer redraws: a sync bar update must not close opened callouts.
   }, [current, revealed, tick, resolver]);
+
+  // The button that was tapped is gone; a screen reader goes on with the card (or the end).
+  useEffect(() => {
+    if (!moveFocus.current) return;
+    moveFocus.current = false;
+    (current ? sheetEl.current : doneEl.current)?.focus({ preventScroll: true });
+  }, [current, revealed, tick]);
 
   // A session belongs to one day: after midnight it ends and the decks are counted anew.
   useEffect(() => {
@@ -97,7 +119,9 @@ export function Review(props: {
   }, [session]);
 
   function reveal() {
-    if (session.current()) setRevealed(true);
+    if (!session.current()) return;
+    moveFocus.current = true;
+    setRevealed(true);
   }
 
   function rate(r: Rating) {
@@ -109,6 +133,7 @@ export function Review(props: {
       props.onExit("day");
       return;
     }
+    moveFocus.current = true;
     setRevealed(false);
     setTick((t) => t + 1);
   }
@@ -131,7 +156,9 @@ export function Review(props: {
   });
 
   const remaining = session.remaining();
-  const labels = current && revealed && props.settings.showIntervalInReviewButtons ? session.labels() : null;
+  const showIntervals = current && revealed && props.settings.showIntervalInReviewButtons;
+  const labels = showIntervals ? session.labels() : null;
+  const spoken = showIntervals ? session.spokenLabels() : null;
 
   return (
     <div class="bildschirm lernen">
@@ -155,7 +182,10 @@ export function Review(props: {
             {props.locked && revealed && (
               <p class="hinweis hinweis-warnung">Bewerten ist gesperrt, siehe Hinweis bei den Stapeln.</p>
             )}
-            <article class="karten-blatt">
+            {props.settings.showContextInCards && (
+              <p class="karten-kontext">{contextText(current.path, current.question)}</p>
+            )}
+            <article class="karten-blatt" ref={sheetEl} tabIndex={-1}>
               <div class="karte" ref={cardEl} />
             </article>
           </div>
@@ -168,6 +198,7 @@ export function Review(props: {
                     type="button"
                     class={`bewerten bewerten-${cls}`}
                     disabled={props.locked}
+                    aria-label={spoken ? `${text(props.settings)}, ${spoken[r]}` : text(props.settings)}
                     onClick={() => rate(r)}
                   >
                     <span class="bewerten-text">{text(props.settings)}</span>
@@ -192,7 +223,7 @@ export function Review(props: {
           </div>
           <h2>Geschafft</h2>
           <p class="gedaempft">In diesem Stapel ist heute nichts mehr fällig.</p>
-          <button type="button" class="knopf knopf-sekundaer" onClick={() => props.onExit("back")}>
+          <button type="button" class="knopf knopf-sekundaer" ref={doneEl} onClick={() => props.onExit("back")}>
             Zurück zu den Stapeln
           </button>
         </div>

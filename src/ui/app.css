@@ -184,7 +184,7 @@ input, textarea, select { font-size: 16px; } /* below 16px iOS zooms into the fi
 }
 .syncbar-meldung > p, .syncbar-meldung > ul { grid-column: 1; margin: 0; }
 .syncbar-meldung > ul { padding-left: 1.1em; margin-top: 4px; font-size: 14px; color: var(--gedaempft); }
-.syncbar-meldung > .text-knopf { grid-column: 2; grid-row: 1; min-height: 32px; margin: -6px -4px 0 0; }
+.syncbar-meldung > .text-knopf { grid-column: 2; grid-row: 1; min-height: 44px; min-width: 44px; margin: -12px -8px -8px 0; }
 
 /* --- Banners --- */
 
@@ -218,6 +218,9 @@ input, textarea, select { font-size: 16px; } /* below 16px iOS zooms into the fi
 .knopf:disabled { opacity: 0.5; }
 .knopf-primaer { background: var(--akzent); color: var(--akzent-text); }
 .knopf-sekundaer { background: var(--flaeche); color: var(--akzent); box-shadow: var(--schatten); }
+.knopf-gefahr { background: var(--flaeche); color: var(--rot); box-shadow: var(--schatten); }
+.bestaetigen { display: flex; flex-direction: column; gap: 10px; }
+.bestaetigen .hinweis { margin: 0; }
 
 .text-knopf {
   min-height: 44px;
@@ -258,13 +261,13 @@ input, textarea, select { font-size: 16px; } /* below 16px iOS zooms into the fi
   position: absolute;
   top: 0;
   right: 0;
-  left: calc(var(--tiefe, 0) * 18px + 40px);
+  left: calc(var(--tiefe, 0) * 18px + 44px);
   border-top: 0.5px solid var(--linie);
 }
 
 .aufklapper, .aufklapper-platz {
   flex: none;
-  width: 40px;
+  width: 44px;
   min-height: 52px;
 }
 .aufklapper {
@@ -367,6 +370,15 @@ input, textarea, select { font-size: 16px; } /* below 16px iOS zooms into the fi
   padding: 20px 18px;
   margin: 4px 0 0;
 }
+/* Focused by the app after a tap (tabIndex -1), not by the user: no ring. */
+.karten-blatt:focus { outline: none; }
+.karten-kontext {
+  margin: 0 4px 8px;
+  font-size: 13px;
+  line-height: 1.35;
+  color: var(--gedaempft);
+  overflow-wrap: anywhere;
+}
 .karte { font-size: 18px; line-height: 1.5; -webkit-user-select: text; user-select: text; }
 
 .aktionen {
@@ -468,7 +480,7 @@ input, textarea, select { font-size: 16px; } /* below 16px iOS zooms into the fi
 @media (max-width: 380px) {
   .feld { flex-direction: column; align-items: stretch; gap: 0; padding-top: 8px; }
   .feld label { width: auto; font-size: 13px; color: var(--gedaempft); }
-  .feld input { height: 40px; }
+  .feld input { height: 44px; }
 }
 
 .erweitert > summary, .anleitung > summary {

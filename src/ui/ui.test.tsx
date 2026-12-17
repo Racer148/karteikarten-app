@@ -222,6 +222,74 @@ describe("Einrichtung", () => {
   });
 });
 
+describe("Anderes Repo", () => {
+  const queue = [queuedReview("Fach/Karten.md", "Frage B::Antwort Frage B")];
+
+  async function changeTo(repo: string) {
+    fireEvent.click(await screen.findByRole("button", { name: "Zugang ändern" }));
+    fireEvent.input(await screen.findByLabelText("Repo"), { target: { value: repo } });
+    fireEvent.input(screen.getByLabelText("Zugangsschlüssel"), { target: { value: "neu" } });
+    fireEvent.click(screen.getByRole("button", { name: "Verbinden" }));
+  }
+
+  it("warnt, dass die Bewertungen des alten Repos verworfen werden, und verwirft sie erst nach Bestätigung", async () => {
+    fake.engine.sync.mockResolvedValue(ok({ error: new GitHubError("x", 0, "network") }));
+    const store = storeWith({ queue, meta: { inflight: { r0: { path: "x", questionText: "y", comment: "z" } } } });
+    renderApp(store);
+    await changeTo("benutzer/anderes");
+    expect(await screen.findByText("1 Bewertung für das alte Repo wird verworfen. Sie ist noch nicht hochgeladen.")).toBeTruthy();
+    expect(fake.gh.headCommit).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Zurück" }));
+    expect(screen.queryByText(/für das alte Repo/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Verbinden" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Trotzdem verbinden" }));
+
+    await waitFor(() => expect(fake.engine.refresh).toHaveBeenCalledTimes(1));
+    expect(fake.gh.headCommit).toHaveBeenCalledWith({ owner: "benutzer", repo: "anderes", branch: "main" });
+    expect(await store.queue()).toHaveLength(0);
+    expect((await store.meta()).inflight).toBeUndefined();
+    expect((await store.getConfig())!.repo.repo).toBe("anderes");
+    expect(await screen.findByRole("button", { name: /^Alle/ })).toBeTruthy();
+  });
+
+  it("schlägt das Prüfen fehl, bleibt die Warteschlange", async () => {
+    fake.engine.sync.mockResolvedValue(ok({ error: new GitHubError("x", 0, "network") }));
+    fake.gh.headCommit.mockRejectedValue(new GitHubError("404", 404, "not-found"));
+    const store = storeWith({ queue });
+    renderApp(store);
+    await changeTo("benutzer/anderes");
+    fireEvent.click(await screen.findByRole("button", { name: "Trotzdem verbinden" }));
+    expect(await screen.findByText(/Repo nicht gefunden/)).toBeTruthy();
+    expect(await store.queue()).toHaveLength(1);
+  });
+
+  it("ein neuer Schlüssel für dasselbe Repo fragt nicht und behält die Warteschlange", async () => {
+    fake.engine.sync.mockResolvedValue(ok({ error: new GitHubError("x", 0, "network") }));
+    const store = storeWith({ queue });
+    renderApp(store);
+    await changeTo("Benutzer/Notizen");
+    await waitFor(() => expect(fake.engine.refresh).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText(/für das alte Repo/)).toBeNull();
+    expect(await store.queue()).toHaveLength(1);
+    await waitFor(() => expect(fake.engine.upload).toHaveBeenCalledTimes(1));
+  });
+});
+
+describe("Start", () => {
+  it("zeigt eine Fehlerseite, wenn der Gerätespeicher nicht lesbar ist, ohne den Schlüssel zu loggen", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const store = storeWith();
+    store.getConfig = vi.fn(async () => {
+      throw new Error("IndexedDB kaputt");
+    });
+    renderApp(store);
+    expect(await screen.findByText(/konnte ihre Daten auf diesem Gerät nicht lesen/)).toBeTruthy();
+    expect(error).toHaveBeenCalled();
+    expect(JSON.stringify(error.mock.calls.map((c) => c.map(String)))).not.toContain("geheim");
+  });
+});
+
 describe("Stapel", () => {
   it("zeigen die Zahlen aus buildDeckTree und die Zeile „Alle“", async () => {
     renderApp(storeWith());
@@ -288,6 +356,62 @@ describe("Lernen", () => {
     expect(review.path).toBe("Fach/Karten.md");
     expect(review.questionText).toBe("Frage B::Antwort Frage B");
     expect(screen.getByText("Noch 0 fällig · 1 neu")).toBeTruthy();
+  });
+
+  it("Bewertungsknöpfe nennen das Intervall in Worten", async () => {
+    renderApp(storeWith({ files: [{ path: "N.md", sha: "n", text: note("neu", card("Neue Frage")) }] }));
+    await openDeck(/^neu/);
+    fireEvent.click(await screen.findByRole("button", { name: "Antwort zeigen" }));
+    expect(await screen.findByRole("button", { name: "Again, 1 Minute" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Hard, 1 Tag" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Good, 3 Tage" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Easy, 4 Tage" })).toBeTruthy();
+  });
+
+  it("der Fokus geht nach „Antwort zeigen“ und nach dem Bewerten auf die Karte, am Ende auf „Zurück“", async () => {
+    renderApp(storeWith());
+    await openDeck(/^fach/);
+    fireEvent.click(await screen.findByRole("button", { name: "Antwort zeigen" }));
+    await waitFor(() => expect(document.activeElement?.classList.contains("karten-blatt")).toBe(true));
+    (document.activeElement as HTMLElement).blur();
+    fireEvent.click(screen.getByRole("button", { name: /^Good/ }));
+    await screen.findByText("Frage A");
+    await waitFor(() => expect(document.activeElement?.classList.contains("karten-blatt")).toBe(true));
+    fireEvent.click(screen.getByRole("button", { name: "Antwort zeigen" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Good/ }));
+    const done = await screen.findByRole("button", { name: "Zurück zu den Stapeln" });
+    await waitFor(() => expect(document.activeElement).toBe(done));
+  });
+
+  it("zeigt über der Karte den Kontext wie das Plugin (Notiz > Überschriften)", async () => {
+    const text = "#flashcards/kontext\n\n# Kapitel\n## [[Ziel|Alias]]\n\nFrage K::Antwort K\n";
+    renderApp(storeWith({ files: [{ path: "Ordner/Meine Notiz.md", sha: "k", text }] }));
+    await openDeck(/^kontext/);
+    expect(await screen.findByText("Meine Notiz > Kapitel > Alias")).toBeTruthy();
+  });
+
+  it("zeigt keinen Kontext ohne showContextInCards", async () => {
+    const meta: Meta = { settingsJson: JSON.stringify({ settings: { showContextInCards: false } }) };
+    const text = "#flashcards/kontext\n\n# Kapitel\n\nFrage K::Antwort K\n";
+    renderApp(storeWith({ meta, files: [{ path: "Meine Notiz.md", sha: "k", text }] }));
+    await openDeck(/^kontext/);
+    await screen.findByText("Frage K");
+    expect(document.querySelector(".karten-kontext")).toBeNull();
+  });
+
+  it("schlägt das Speichern einer Bewertung fehl, endet die Sitzung mit Hinweis", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const store = storeWith();
+    store.enqueue = vi.fn(async () => {
+      throw new Error("voll");
+    });
+    renderApp(store);
+    await openDeck(/^fach/);
+    fireEvent.click(await screen.findByRole("button", { name: "Antwort zeigen" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Good/ }));
+    expect(await screen.findByText(/Bewertung konnte auf diesem Gerät nicht gespeichert werden/)).toBeTruthy();
+    expect(await screen.findByRole("button", { name: /^Alle/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Antwort zeigen" })).toBeNull();
   });
 
   it("zeigt Intervalle unter den Knöpfen nur mit showIntervalInReviewButtons", async () => {
@@ -415,22 +539,133 @@ describe("Synchronisieren", () => {
     expect(await screen.findByText("1 Karte war schon am Mac gelernt, Handy-Bewertung verworfen")).toBeTruthy();
   });
 
-  it("nach einer Bewertung: entprellt sync(); beim Verstecken sofort upload(); beim Zeigen sync()", async () => {
+  it("nach einer Bewertung: entprellt upload(); beim Verstecken sofort upload(); beim Zeigen sync()", async () => {
     renderApp(storeWith(), { uploadDelayMs: 30 });
     await waitFor(() => expect(fake.engine.sync).toHaveBeenCalledTimes(1));
     await openDeck(/^fach/);
     fireEvent.click(await screen.findByRole("button", { name: "Antwort zeigen" }));
     fireEvent.click(await screen.findByRole("button", { name: /^Good/ }));
     await screen.findByText("Frage A");
+    expect(fake.engine.upload).not.toHaveBeenCalled();
+    await waitFor(() => expect(fake.engine.upload).toHaveBeenCalledTimes(1));
     expect(fake.engine.sync).toHaveBeenCalledTimes(1);
-    await waitFor(() => expect(fake.engine.sync).toHaveBeenCalledTimes(2));
 
     visibility = "hidden";
     document.dispatchEvent(new Event("visibilitychange"));
-    await waitFor(() => expect(fake.engine.upload).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(fake.engine.upload).toHaveBeenCalledTimes(2));
     visibility = "visible";
     document.dispatchEvent(new Event("visibilitychange"));
-    await waitFor(() => expect(fake.engine.sync).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(fake.engine.sync).toHaveBeenCalledTimes(2));
+  });
+
+  it("legt Sync-Anfragen während eines laufenden Syncs zu höchstens einem weiteren zusammen", async () => {
+    let finish!: () => void;
+    fake.engine.sync.mockImplementationOnce(() => new Promise<SyncReport>((resolve) => (finish = () => resolve(ok()))));
+    renderApp(storeWith());
+    await waitFor(() => expect(fake.engine.sync).toHaveBeenCalledTimes(1));
+    const bar = await screen.findByRole("button", { name: /Synchronisiere/ });
+    fireEvent.click(bar);
+    fireEvent.click(bar);
+    window.dispatchEvent(new Event("online"));
+    document.dispatchEvent(new Event("visibilitychange"));
+    finish();
+    await waitFor(() => expect(fake.engine.sync).toHaveBeenCalledTimes(2));
+    await screen.findByRole("button", { name: /alles hochgeladen/ });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(fake.engine.sync).toHaveBeenCalledTimes(2);
+  });
+
+  it("ruft während der Einrichtung nichts an der alten Engine auf", async () => {
+    renderApp(storeWith());
+    await waitFor(() => expect(fake.engine.sync).toHaveBeenCalledTimes(1));
+    fireEvent.click(await screen.findByRole("button", { name: "Zugang ändern" }));
+    await screen.findByLabelText("Repo");
+    visibility = "hidden";
+    document.dispatchEvent(new Event("visibilitychange"));
+    visibility = "visible";
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.dispatchEvent(new Event("online"));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(fake.engine.sync).toHaveBeenCalledTimes(1);
+    expect(fake.engine.upload).not.toHaveBeenCalled();
+    expect(fake.engine.refresh).not.toHaveBeenCalled();
+  });
+
+  it("die Einrichtung wartet auf einen laufenden Sync, bevor sie GitHub fragt", async () => {
+    let finish!: () => void;
+    fake.engine.sync.mockImplementationOnce(() => new Promise<SyncReport>((resolve) => (finish = () => resolve(ok()))));
+    renderApp(storeWith());
+    await waitFor(() => expect(fake.engine.sync).toHaveBeenCalledTimes(1));
+    fireEvent.click(await screen.findByRole("button", { name: "Zugang ändern" }));
+    fireEvent.input(await screen.findByLabelText("Zugangsschlüssel"), { target: { value: "neu" } });
+    fireEvent.click(screen.getByRole("button", { name: "Verbinden" }));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(fake.gh.headCommit).not.toHaveBeenCalled();
+    finish();
+    await waitFor(() => expect(fake.gh.headCommit).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(fake.engine.refresh).toHaveBeenCalledTimes(1));
+    expect(await screen.findByRole("button", { name: /^Alle/ })).toBeTruthy();
+  });
+
+  it("writeBlocked bleibt, bis ein Upload wirklich lief", async () => {
+    const blocked = "Dein Plugin nutzt FSRS. Die App unterstützt nur SM-2-OSR und schreibt keinen Lernstand.";
+    fake.engine.sync
+      .mockResolvedValueOnce(ok({ writeBlocked: [blocked] }))
+      .mockResolvedValueOnce(ok())
+      .mockResolvedValueOnce(ok({ uploaded: 1, error: new GitHubError("x", 0, "network") }))
+      .mockResolvedValueOnce(ok({ uploaded: 1 }));
+    renderApp(storeWith());
+    expect(await screen.findByText(blocked)).toBeTruthy();
+    for (const calls of [2, 3]) {
+      fireEvent.click(await screen.findByRole("button", { name: /alles hochgeladen|offline/ }));
+      await waitFor(() => expect(fake.engine.sync).toHaveBeenCalledTimes(calls));
+      await new Promise((r) => setTimeout(r, 10));
+      expect(screen.getByText(blocked)).toBeTruthy();
+    }
+    fireEvent.click(await screen.findByRole("button", { name: /offline/ }));
+    await waitFor(() => expect(screen.queryByText(blocked)).toBeNull());
+  });
+
+  it("lädt Bilder nur beim Start, nach neuen Dateien oder nach dem Wiederverbinden vor", async () => {
+    const files: StoredFile[] = [{ path: "B/Karten.md", sha: "x", text: "#flashcards/bilder\n\n![[a.png]]::b\n" }];
+    renderApp(storeWith({ files }));
+    await waitFor(() => expect(fake.resolvers[0]?.dispose).toHaveBeenCalled());
+    const bar = await screen.findByRole("button", { name: /alles hochgeladen/ });
+    fireEvent.click(bar);
+    await waitFor(() => expect(fake.engine.sync).toHaveBeenCalledTimes(2));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(fake.resolvers).toHaveLength(1);
+
+    fake.engine.sync.mockResolvedValueOnce(ok({ downloadedFiles: 1 }));
+    fireEvent.click(await screen.findByRole("button", { name: /alles hochgeladen/ }));
+    await waitFor(() => expect(fake.resolvers).toHaveLength(2));
+    await waitFor(() => expect(fake.resolvers[1]!.dispose).toHaveBeenCalled());
+
+    window.dispatchEvent(new Event("online"));
+    await waitFor(() => expect(fake.resolvers).toHaveLength(3));
+  });
+
+  it("zeigt Hinweise nacheinander statt sie zu überschreiben", async () => {
+    fake.engine.sync
+      .mockResolvedValueOnce(ok({ dropped: [{ id: "r1", reason: "changed-elsewhere", question: "Frage B" }] }))
+      .mockResolvedValueOnce(ok({ dropped: [{ id: "r2", reason: "card-not-found", question: "Frage A" }] }));
+    renderApp(storeWith());
+    expect(await screen.findByText("1 Karte war schon am Mac gelernt, Handy-Bewertung verworfen")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /alles hochgeladen/ }));
+    const weiter = await screen.findByRole("button", { name: "Weiter (1)" });
+    expect(screen.getByText("1 Karte war schon am Mac gelernt, Handy-Bewertung verworfen")).toBeTruthy();
+    fireEvent.click(weiter);
+    expect(await screen.findByText("1 Karte wurde am Mac geändert oder gelöscht, Handy-Bewertung verworfen")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  });
+
+  it("die Statuszeile ist ein Live-Bereich, der Knopf selbst nicht", async () => {
+    renderApp(storeWith());
+    const status = await screen.findByRole("status");
+    expect(status.tagName).toBe("SPAN");
+    expect(status.closest("button")!.getAttribute("role")).toBeNull();
+    expect(status.closest("button")!.hasAttribute("aria-live")).toBe(false);
   });
 
   it("startet sync() bei online", async () => {

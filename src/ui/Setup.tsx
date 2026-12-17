@@ -48,15 +48,35 @@ function connectError(kind: GitHubErrorKind | null): string {
 
 const kindOf = (e: unknown): GitHubErrorKind | null => (e instanceof GitHubError ? e.kind : null);
 
+/** Whether `next` names another repo or branch than `stored` (owner and name ignore case, as on GitHub). */
+function otherRepo(stored: RepoRef | null, next: RepoRef): boolean {
+  if (!stored) return false;
+  return (
+    stored.owner.toLowerCase() !== next.owner.toLowerCase() ||
+    stored.repo.toLowerCase() !== next.repo.toLowerCase() ||
+    stored.branch !== next.branch
+  );
+}
+
+function discardMessage(n: number): string {
+  return n === 1
+    ? "1 Bewertung für das alte Repo wird verworfen. Sie ist noch nicht hochgeladen."
+    : `${n} Bewertungen für das alte Repo werden verworfen. Sie sind noch nicht hochgeladen.`;
+}
+
 export function Setup(props: {
   store: Store;
-  /** Repo to prefill (key renewal). */
+  /** Repo to prefill (key renewal); the stored one. */
   initial: RepoRef | null;
   /** Why the setup was opened again, if because of an error. */
   reason: GitHubErrorKind | null;
   standalone: boolean;
   progress: { done: number; total: number } | null;
+  /** Ratings on the device that are not uploaded yet. */
+  pending: number;
   connect: (config: Config) => Connection;
+  /** Runs `run` after every engine call the app has started (the app's one chain). */
+  exclusive: <T>(run: () => Promise<T>) => Promise<T>;
   onDone: (connection: Connection, report: SyncReport) => void;
   onCancel: (() => void) | null;
 }) {
@@ -65,6 +85,8 @@ export function Setup(props: {
   const [token, setToken] = useState("");
   const [branch, setBranch] = useState(initial?.branch ?? "main");
   const [phase, setPhase] = useState<"eingabe" | "pruefen" | "laden">("eingabe");
+  /** Set while the user has to confirm that the queue of the old repo goes. */
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [error, setError] = useState<string | null>(
     props.reason === "auth"
       ? "Der gespeicherte Schlüssel gilt nicht mehr. Trage einen neuen ein; deine noch nicht hochgeladenen Bewertungen bleiben erhalten."
@@ -72,6 +94,12 @@ export function Setup(props: {
         ? connectError("not-found")
         : null,
   );
+
+  /** Any edit takes back a pending confirmation. */
+  const edited = (set: (value: string) => void) => (e: { currentTarget: HTMLInputElement }) => {
+    set(e.currentTarget.value);
+    setConfirmDiscard(false);
+  };
 
   async function submit(event: Event) {
     event.preventDefault();
@@ -87,45 +115,65 @@ export function Setup(props: {
       return;
     }
     const config: Config = { repo: { ...parsed, branch: branch.trim() || "main" }, token: key };
+    const discard = otherRepo(initial, config.repo) && props.pending > 0;
+    if (discard && !confirmDiscard) {
+      setError(null);
+      setConfirmDiscard(true);
+      return;
+    }
 
     setError(null);
+    setConfirmDiscard(false);
     setPhase("pruefen");
-    const connection = props.connect(config);
-    try {
-      await connection.gh.headCommit(config.repo);
-    } catch (e) {
-      setError(connectError(kindOf(e)));
-      setPhase("eingabe");
-      return;
-    }
+    // Wait for every sync the app has started, so no other engine writes to the store meanwhile.
+    const outcome = await props.exclusive(async (): Promise<{ error: string } | { connection: Connection; report: SyncReport }> => {
+      const connection = props.connect(config);
+      try {
+        await connection.gh.headCommit(config.repo);
+      } catch (e) {
+        if (!(e instanceof GitHubError)) console.error("Karteikarten: Prüfen fehlgeschlagen", e);
+        return { error: connectError(kindOf(e)) };
+      }
 
-    try {
-      await props.store.setConfig(config);
-    } catch {
-      setError("Der Zugang konnte auf diesem Gerät nicht gespeichert werden.");
-      setPhase("eingabe");
-      return;
-    }
-    // Ask iOS to keep the cards and the queue; it may still say no.
-    try {
-      void navigator.storage?.persist?.().catch(() => false);
-    } catch {
-      // not available
-    }
+      try {
+        if (discard) {
+          // The old repo's ratings cannot be written to the new one.
+          const queue = await props.store.queue();
+          await props.store.removeFromQueue(queue.map((r) => r.id));
+          await props.store.setMeta({ inflight: undefined });
+        }
+        await props.store.setConfig(config);
+      } catch (e) {
+        console.error("Karteikarten: Zugang nicht gespeichert", e);
+        return { error: "Der Zugang konnte auf diesem Gerät nicht gespeichert werden." };
+      }
+      // Ask iOS to keep the cards and the queue; it may still say no.
+      try {
+        void navigator.storage?.persist?.().catch(() => false);
+      } catch {
+        // not available
+      }
 
-    setPhase("laden");
-    let report: SyncReport;
-    try {
-      report = await connection.engine.refresh();
-    } catch {
-      report = { uploaded: 0, dropped: [], downloadedFiles: 0, error: new GitHubError("refresh", 0, "other") };
-    }
-    if (report.error) {
-      setError(`${connectError(report.error.kind)} Der Zugang ist gespeichert; „Verbinden“ lädt weiter.`);
+      setPhase("laden");
+      let report: SyncReport;
+      try {
+        report = await connection.engine.refresh();
+      } catch (e) {
+        console.error("Karteikarten: Laden fehlgeschlagen", e);
+        report = { uploaded: 0, dropped: [], downloadedFiles: 0, error: new GitHubError("refresh", 0, "other") };
+      }
+      if (report.error) {
+        return { error: `${connectError(report.error.kind)} Der Zugang ist gespeichert; „Verbinden“ lädt weiter.` };
+      }
+      return { connection, report };
+    });
+
+    if ("error" in outcome) {
+      setError(outcome.error);
       setPhase("eingabe");
       return;
     }
-    props.onDone(connection, report);
+    props.onDone(outcome.connection, outcome.report);
   }
 
   const busy = phase !== "eingabe";
@@ -162,7 +210,7 @@ export function Setup(props: {
                 id="setup-repo"
                 type="text"
                 value={repo}
-                onInput={(e) => setRepo(e.currentTarget.value)}
+                onInput={edited(setRepo)}
                 placeholder="benutzer/notizen"
                 {...NO_TYPING_AIDS}
                 ref={noSpellcheck}
@@ -176,7 +224,7 @@ export function Setup(props: {
                 id="setup-token"
                 type="password"
                 value={token}
-                onInput={(e) => setToken(e.currentTarget.value)}
+                onInput={edited(setToken)}
                 placeholder="Token einfügen"
                 {...NO_TYPING_AIDS}
                 ref={noSpellcheck}
@@ -195,9 +243,9 @@ export function Setup(props: {
                   id="setup-branch"
                   type="text"
                   value={branch}
-                  onInput={(e) => setBranch(e.currentTarget.value)}
+                  onInput={edited(setBranch)}
                   {...NO_TYPING_AIDS}
-                ref={noSpellcheck}
+                  ref={noSpellcheck}
                   disabled={busy}
                 />
               </div>
@@ -216,6 +264,18 @@ export function Setup(props: {
               <div class="balken">
                 <div style={{ width: p && p.total > 0 ? `${(100 * p.done) / p.total}%` : "0%" }} />
               </div>
+            </div>
+          ) : confirmDiscard ? (
+            <div class="bestaetigen">
+              <p class="hinweis hinweis-warnung" role="alert">
+                {discardMessage(props.pending)}
+              </p>
+              <button type="submit" class="knopf knopf-gefahr">
+                Trotzdem verbinden
+              </button>
+              <button type="button" class="knopf knopf-sekundaer" onClick={() => setConfirmDiscard(false)}>
+                Zurück
+              </button>
             </div>
           ) : (
             <button type="submit" class="knopf knopf-primaer" disabled={busy}>

@@ -55,24 +55,29 @@ export function droppedMessage(dropped: DroppedReview[]): string | null {
 export function SyncBar(props: {
   state: SyncState;
   notice: { text: string; details: string[] } | null;
+  /** Notices waiting behind the shown one. */
+  moreNotices: number;
   onTap: () => void;
   onDismissNotice: () => void;
 }) {
   const { text, tone } = syncStatus(props.state);
   const { notice } = props;
+  const p = props.state.progress;
   return (
-    <div class="syncbar" role="status">
+    <div class="syncbar">
       <button type="button" class={`syncbar-knopf ton-${tone}`} onClick={props.onTap}>
         {tone === "busy" && <span class="kreisel" aria-hidden="true" />}
-        <span class="syncbar-text">{text}</span>
+        <span class="syncbar-text" role="status">
+          {text}
+        </span>
       </button>
-      {props.state.busy && props.state.progress && props.state.progress.total > 0 && (
+      {props.state.busy && p && p.total > 0 && (
         <div class="syncbar-fortschritt" aria-hidden="true">
-          <div style={{ width: `${(100 * props.state.progress.done) / props.state.progress.total}%` }} />
+          <div style={{ width: `${(100 * p.done) / p.total}%` }} />
         </div>
       )}
       {notice && (
-        <div class="hinweis hinweis-info syncbar-meldung">
+        <div class="hinweis hinweis-info syncbar-meldung" role="alert">
           <p>{notice.text}</p>
           {notice.details.length > 0 && (
             <ul>
@@ -82,7 +87,7 @@ export function SyncBar(props: {
             </ul>
           )}
           <button type="button" class="text-knopf" onClick={props.onDismissNotice}>
-            OK
+            {props.moreNotices > 0 ? `Weiter (${props.moreNotices})` : "OK"}
           </button>
         </div>
       )}

@@ -1,10 +1,11 @@
 /**
  * The app shell: setup, deck list and review, with the sync bar on top.
  *
- * Sync runs at start, when the app becomes visible again, when the device comes online, on a
- * tap on the bar and 5 s after the last rating. When the app is hidden, queued ratings go up
- * at once (iOS may suspend it). The deck counts always include the queued ratings, so a
- * restart before the upload shows the same state.
+ * Sync (upload, then refresh) runs at start, when the app becomes visible again, when the
+ * device comes online and on a tap on the bar. Ratings go up 5 s after the last one, and at
+ * once when the app is hidden (iOS may suspend it). All engine calls run one after the other
+ * on one chain, also across a key change. The deck counts always include the queued ratings,
+ * so a restart before the upload shows the same state.
  */
 
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
@@ -62,6 +63,8 @@ export function isStandalone(): boolean {
   return typeof matchMedia === "function" && matchMedia("(display-mode: standalone)").matches;
 }
 
+type OpKind = "sync" | "upload";
+export type Notice = { text: string; details: string[] };
 type Data = { notes: ParsedNote[]; settings: SrSettings; problems: string[]; lastSync: string | null };
 type Screen = { kind: "stapel" } | { kind: "lernen"; deckPath: string | null; name: string };
 type Phase =
@@ -109,13 +112,21 @@ export function App({
   const [day, setDay] = useState(() => today(clock, DEFAULT_SETTINGS));
   const [sync, setSync] = useState<SyncState>({ busy: false, pending: 0, online: isOnline(), error: null, progress: null });
   const [writeBlocked, setWriteBlocked] = useState<string[]>([]);
-  const [notice, setNotice] = useState<{ text: string; details: string[] } | null>(null);
+  const [notices, setNotices] = useState<Notice[]>([]);
   const [expanded, setExpanded] = useState<Map<string, boolean>>(() => new Map());
 
   const conn = useRef<Connection | null>(null);
+  const phaseRef = useRef<Phase["kind"]>("start");
+  phaseRef.current = phase.kind;
+  /** Every engine call of the app runs on this one chain, whichever engine it uses. */
+  const chain = useRef<Promise<unknown>>(Promise.resolve());
+  /** A requested sync or upload that has not started yet; later requests join it. */
+  const queued = useRef<Partial<Record<OpKind, Promise<void>>>>({});
   const busyCount = useRef(0);
   const uploadTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prefetching = useRef(false);
+  /** Prefetch after the next successful refresh even without new files (start, reconnect). */
+  const prefetchWanted = useRef(true);
   const settingsRef = useRef(data.settings);
   settingsRef.current = data.settings;
   const mounted = useRef(true);
@@ -124,10 +135,23 @@ export function App({
     if (mounted.current) setSync((s) => ({ ...s, ...patch }));
   };
 
+  /** Adds a notice after the ones already shown; the same text is not shown twice. */
+  const addNotice = (notice: Notice) => {
+    if (!mounted.current) return;
+    setNotices((list) => (list.some((n) => n.text === notice.text) ? list : [...list, notice]));
+  };
+
   function connect(config: Config): Connection {
     const gh = backend.github(config.token);
     const engine = backend.engine(store, gh, (done, total) => patchSync({ progress: { done, total } }));
     return { config, gh, engine };
+  }
+
+  /** Runs `run` after everything already on the chain; the chain goes on whatever it returns. */
+  function exclusive<T>(run: () => Promise<T>): Promise<T> {
+    const next = chain.current.then(run, run);
+    chain.current = next.catch(() => undefined);
+    return next;
   }
 
   /** Notes from the device: stored files with the queued ratings applied. */
@@ -138,11 +162,6 @@ export function App({
     if (!mounted.current) return;
     setData({ notes, settings, problems, lastSync: meta.lastSync ?? null });
     setDay(today(clock, settings));
-    patchSync({ pending: queue.length });
-  }
-
-  async function updatePending(): Promise<void> {
-    const queue = await store.queue();
     patchSync({ pending: queue.length });
   }
 
@@ -179,7 +198,7 @@ export function App({
           try {
             await resolver(job.name, job.path);
           } catch {
-            // missing or offline: tried again after the next refresh
+            // missing or offline: tried again after a later refresh
           }
         }
       };
@@ -190,33 +209,34 @@ export function App({
     }
   }
 
-  function handleReport(kind: "sync" | "upload" | "refresh", report: SyncReport): void {
+  function handleReport(kind: OpKind, report: SyncReport): void {
     patchSync({ error: report.error ?? null });
-    // Only an upload knows whether writing is blocked; a refresh says nothing about it.
-    if (kind !== "refresh" && !report.error) setWriteBlocked(report.writeBlocked ?? []);
+    // Only an upload that ran knows whether writing is blocked.
+    if (report.writeBlocked) setWriteBlocked(report.writeBlocked);
+    else if (!report.error && (report.uploaded > 0 || report.dropped.length > 0)) setWriteBlocked([]);
     const dropped = droppedMessage(report.dropped);
-    if (dropped && mounted.current) setNotice({ text: dropped, details: report.dropped.map((d) => d.question) });
-    if (kind === "upload") {
-      // The stored files are older than the commit until the next refresh: keep the notes.
-      void updatePending();
-      return;
+    if (dropped) addNotice({ text: dropped, details: report.dropped.map((d) => d.question) });
+    // The upload stores what it committed, so files and queue always fit together.
+    void reload().catch((e) => console.error("Karteikarten: Neu laden fehlgeschlagen", e));
+    if (kind !== "upload" && !report.error && (report.downloadedFiles > 0 || prefetchWanted.current)) {
+      prefetchWanted.current = false;
+      void prefetchImages().catch(() => undefined);
     }
-    // After a commit whose refresh failed, the stored files miss it while the queue no
-    // longer has it; the notes stay as they are until a refresh succeeds.
-    if (!report.error || report.uploaded === 0) void reload();
-    else void updatePending();
-    if (!report.error) void prefetchImages().catch(() => undefined);
   }
 
-  async function run(kind: "sync" | "upload" | "refresh"): Promise<void> {
+  /** Runs one engine operation on the chain, with the engine current at that time. */
+  async function runNow(kind: OpKind): Promise<void> {
+    // Only the app screen syncs; the setup runs its own calls on the chain.
     const c = conn.current;
-    if (!c) return;
+    if (!c || phaseRef.current !== "app" || !mounted.current) return;
     busyCount.current++;
     patchSync({ busy: true, progress: null });
     let report: SyncReport;
     try {
       report = await c.engine[kind]();
-    } catch {
+    } catch (e) {
+      // Not a GitHub error (those come in the report): keep the cause for debugging.
+      console.error("Karteikarten: Sync fehlgeschlagen", e);
       report = { uploaded: 0, dropped: [], downloadedFiles: 0, error: new GitHubError("Sync", 0, "other") };
     } finally {
       busyCount.current--;
@@ -225,28 +245,47 @@ export function App({
     if (conn.current === c && mounted.current) handleReport(kind, report);
   }
 
+  /** Requests a sync or upload; while one waits to start, further requests join it. */
+  function request(kind: OpKind): Promise<void> {
+    if (phaseRef.current !== "app") return Promise.resolve();
+    const waiting = queued.current[kind];
+    if (waiting) return waiting;
+    const op = exclusive(async () => {
+      delete queued.current[kind];
+      await runNow(kind);
+    });
+    queued.current[kind] = op;
+    return op;
+  }
+
   function cancelUploadTimer() {
     if (uploadTimer.current !== null) clearTimeout(uploadTimer.current);
     uploadTimer.current = null;
   }
 
-  /** Sync (upload, then refresh) once no rating has come for a while. */
+  /** Uploads once no rating has come for a while. */
   function scheduleUpload() {
     cancelUploadTimer();
     uploadTimer.current = setTimeout(() => {
       uploadTimer.current = null;
-      void run("sync");
+      void request("upload");
     }, uploadDelayMs);
   }
 
   async function onReview(review: PendingReview) {
     try {
       await store.enqueue(review);
-    } catch {
-      setNotice({ text: "Die Bewertung konnte auf diesem Gerät nicht gespeichert werden.", details: [] });
+      patchSync({ pending: (await store.queue()).length });
+    } catch (e) {
+      console.error("Karteikarten: Bewertung nicht gespeichert", e);
+      setScreen({ kind: "stapel" });
+      addNotice({
+        text: "Die Bewertung konnte auf diesem Gerät nicht gespeichert werden. Die Sitzung ist beendet.",
+        details: [],
+      });
+      void reload().catch(() => undefined);
       return;
     }
-    patchSync({ pending: (await store.queue()).length });
     scheduleUpload();
   }
 
@@ -254,23 +293,23 @@ export function App({
   useEffect(() => {
     mounted.current = true;
     void (async () => {
-      let config: Config | null;
       try {
-        config = await store.getConfig();
-      } catch {
+        const config = await store.getConfig();
+        if (!mounted.current) return;
+        if (!config) {
+          setPhase({ kind: "setup", repo: null, reason: null });
+          return;
+        }
+        conn.current = connect(config);
+        await reload();
+        if (!mounted.current) return;
+        phaseRef.current = "app";
+        setPhase({ kind: "app" });
+        void request("sync");
+      } catch (e) {
+        console.error("Karteikarten: Start fehlgeschlagen", e);
         if (mounted.current) setPhase({ kind: "fehler" });
-        return;
       }
-      if (!mounted.current) return;
-      if (!config) {
-        setPhase({ kind: "setup", repo: null, reason: null });
-        return;
-      }
-      conn.current = connect(config);
-      await reload();
-      if (!mounted.current) return;
-      setPhase({ kind: "app" });
-      void run("sync");
     })();
     return () => {
       mounted.current = false;
@@ -279,22 +318,23 @@ export function App({
   }, []);
 
   // Visibility, network and the date.
-  const handlers = useRef({ run, cancelUploadTimer, setDay });
-  handlers.current = { run, cancelUploadTimer, setDay };
+  const handlers = useRef({ request, cancelUploadTimer, setDay });
+  handlers.current = { request, cancelUploadTimer, setDay };
   useEffect(() => {
     const onVisibility = () => {
       const h = handlers.current;
       if (document.visibilityState === "hidden") {
         h.cancelUploadTimer();
-        void h.run("upload");
+        void h.request("upload");
       } else if (document.visibilityState === "visible") {
         h.setDay(today(clock, settingsRef.current));
-        void h.run("sync");
+        void h.request("sync");
       }
     };
     const onOnline = () => {
       patchSync({ online: true });
-      void handlers.current.run("sync");
+      prefetchWanted.current = true;
+      void handlers.current.request("sync");
     };
     const onOffline = () => patchSync({ online: false });
     const timer = setInterval(() => handlers.current.setDay(today(clock, settingsRef.current)), DAY_CHECK_MS);
@@ -315,12 +355,13 @@ export function App({
 
   function openSetup(reason: GitHubErrorKind | null) {
     cancelUploadTimer();
+    phaseRef.current = "setup";
     setPhase({ kind: "setup", repo: conn.current?.config.repo ?? null, reason });
   }
 
   function onTapBar() {
     if (needsSetup(sync.error)) openSetup(sync.error!.kind);
-    else void run("sync");
+    else void request("sync");
   }
 
   function onConnected(c: Connection) {
@@ -328,20 +369,24 @@ export function App({
     patchSync({ error: null, progress: null });
     setWriteBlocked([]);
     setScreen({ kind: "stapel" });
+    phaseRef.current = "app";
     setPhase({ kind: "app" });
-    void reload().then(() => prefetchImages().catch(() => undefined));
-    // Ratings that waited for a new key go up now (sync: the refresh brings their commit).
+    prefetchWanted.current = false;
+    void reload()
+      .then(() => prefetchImages())
+      .catch(() => undefined);
+    // Ratings that waited for a new key go up now (the setup just refreshed).
     void store.queue().then((queue) => {
-      if (queue.length > 0) void run("sync");
+      if (queue.length > 0) void request("upload");
     });
   }
 
   function exitReview(reason: "back" | "day") {
     setScreen({ kind: "stapel" });
     if (reason === "day") {
-      setNotice({ text: "Neuer Tag: Die Sitzung ist beendet, die Stapel sind neu gezählt.", details: [] });
+      addNotice({ text: "Neuer Tag: Die Sitzung ist beendet, die Stapel sind neu gezählt.", details: [] });
     }
-    void reload();
+    void reload().catch(() => undefined);
   }
 
   if (phase.kind === "start") return <div class="app app-start" />;
@@ -350,8 +395,9 @@ export function App({
       <div class="app">
         <div class="bildschirm">
           <div class="inhalt">
-            <p class="hinweis hinweis-fehler">
-              Der Speicher dieses Geräts ist nicht verfügbar. Im privaten Modus von Safari kann die App nichts ablegen.
+            <p class="hinweis hinweis-fehler" role="alert">
+              Die App konnte ihre Daten auf diesem Gerät nicht lesen. Im privaten Modus von Safari kann sie nichts
+              ablegen. Schließe die App und öffne sie erneut.
             </p>
           </div>
         </div>
@@ -367,9 +413,18 @@ export function App({
           reason={phase.reason}
           standalone={standalone}
           progress={sync.progress}
+          pending={sync.pending}
           connect={connect}
+          exclusive={exclusive}
           onDone={onConnected}
-          onCancel={conn.current ? () => setPhase({ kind: "app" }) : null}
+          onCancel={
+            conn.current
+              ? () => {
+                  phaseRef.current = "app";
+                  setPhase({ kind: "app" });
+                }
+              : null
+          }
         />
       </div>
     );
@@ -377,7 +432,13 @@ export function App({
 
   return (
     <div class="app">
-      <SyncBar state={sync} notice={notice} onTap={onTapBar} onDismissNotice={() => setNotice(null)} />
+      <SyncBar
+        state={sync}
+        notice={notices[0] ?? null}
+        moreNotices={Math.max(0, notices.length - 1)}
+        onTap={onTapBar}
+        onDismissNotice={() => setNotices((list) => list.slice(1))}
+      />
       {screen.kind === "lernen" ? (
         <Review
           key={`${screen.deckPath ?? ""}`}
