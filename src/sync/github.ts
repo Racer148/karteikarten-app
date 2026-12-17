@@ -220,7 +220,10 @@ export function createGitHub(token: string, fetchImpl?: typeof fetch): GitHub {
             typeof obj.text === "string" &&
             obj.isTruncated !== true &&
             typeof obj.byteSize === "number" &&
-            utf8.encode(obj.text).length === obj.byteSize;
+            utf8.encode(obj.text).length === obj.byteSize &&
+            // A lossy decode can keep the byte length (a cut-off 4-byte sequence → U+FFFD).
+            // Text with U+FFFD is checked against the raw bytes instead.
+            !(obj.text as string).includes("\uFFFD");
           if (exact) {
             result.set(p, obj.text as string);
           } else if (typeof obj.oid === "string") {

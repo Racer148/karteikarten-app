@@ -228,6 +228,17 @@ describe("texts", () => {
     for (const text of result.values()) expect(text).not.toContain("\uFFFD");
   });
 
+  it("checks text with U+FFFD against the raw bytes even if the byte length matches", async () => {
+    const cut = new Uint8Array([0x61, 0xf0, 0x9f, 0x98, 0x41]); // "a", cut-off 4-byte sequence, "A"
+    const { fn, calls } = fakeFetch(
+      graphqlReply({ "kaputt.md": { text: "a\uFFFDA", byteSize: 5, isBinary: false, isTruncated: false, oid: "b3" } }),
+      rawReply(cut),
+    );
+    const result = await createGitHub(TOKEN, fn).texts(REPO, "c0ffee", ["da.md", "kaputt.md"]);
+    expect(calls[1]!.url).toBe(`${API}/repos/beispiel/notizen/git/blobs/b3`);
+    expect([...result.keys()]).toEqual(["da.md"]);
+  });
+
   it("asks for each path only once", async () => {
     const { fn, calls } = fakeFetch(graphqlReply());
     const result = await createGitHub(TOKEN, fn).texts(REPO, "c0ffee", ["a.md", "b.md", "a.md", "a.md"]);
