@@ -68,9 +68,11 @@ describe("headCommit", () => {
     for (const c of calls) {
       expectStandardHeaders(c);
       expect(c.headers.get("accept")).toBe("application/vnd.github+json");
-      // The browser's HTTP cache must not hand out a stale branch head.
-      expect(c.init.cache).toBe("no-store");
     }
+    // The browser's HTTP cache must not hand out a stale branch head; the commit is
+    // addressed by SHA and may come from the cache.
+    expect(calls[0]!.init.cache).toBe("no-store");
+    expect(calls[1]!.init.cache).toBeUndefined();
   });
 
   it("encodes owner, repo and each branch segment, keeping the slashes of the branch", async () => {
@@ -115,6 +117,10 @@ describe("tree", () => {
   });
 });
 
+const utf8Length = (text: string) => new TextEncoder().encode(text).length;
+const textBlob = (text: string) => ({ text, byteSize: utf8Length(text), isBinary: false, isTruncated: false, oid: "x" });
+const rawReply = (bytes: Uint8Array<ArrayBuffer>) => new Response(bytes, { status: 200 });
+
 /** Answers a GraphQL request: every expression gets a text blob, except those in `overrides`. */
 function graphqlReply(overrides: Record<string, unknown> = {}) {
   return (call: Call) => {
@@ -124,7 +130,7 @@ function graphqlReply(overrides: Record<string, unknown> = {}) {
       if (!/^e\d+$/.test(key)) continue;
       const path = value.slice(value.indexOf(":") + 1);
       repository[`f${key.slice(1)}`] =
-        path in overrides ? overrides[path] : { text: `Inhalt von ${path}`, isBinary: false, isTruncated: false, oid: "x" };
+        path in overrides ? overrides[path] : textBlob(`Inhalt von ${path} – äöü`);
     }
     return json({ data: { repository } });
   };
@@ -150,7 +156,7 @@ describe("texts", () => {
     });
     expect(sizes).toEqual([50, 50, 20]);
     expect(result.size).toBe(120);
-    for (const p of paths) expect(result.get(p)).toBe(`Inhalt von ${p}`);
+    for (const p of paths) expect(result.get(p)).toBe(`Inhalt von ${p} – äöü`);
   });
 
   it("passes paths only as variables `<commit>:<path>`, never inside the query", async () => {
@@ -164,27 +170,83 @@ describe("texts", () => {
     expect(query).not.toContain("c0ffee");
     expect(query).toMatch(/object\(expression:\s*\$e0\)/);
     expect(query).toMatch(/\.\.\.\s*on Blob/);
-    expect(result.get(odd)).toBe(`Inhalt von ${odd}`);
+    expect(query).toMatch(/\.\.\.\s*on Blob \{[^}]*\bbyteSize\b/);
+    expect(result.get(odd)).toBe(`Inhalt von ${odd} – äöü`);
   });
 
   it("leaves out missing and binary objects", async () => {
     const { fn } = fakeFetch(
-      graphqlReply({ "weg.md": null, "bild.md": { text: null, isBinary: true, isTruncated: false, oid: "y" } }),
+      graphqlReply({ "weg.md": null, "bild.md": { text: null, byteSize: 10, isBinary: true, isTruncated: false, oid: "y" } }),
     );
     const result = await createGitHub(TOKEN, fn).texts(REPO, "c0ffee", ["da.md", "weg.md", "bild.md"]);
     expect([...result.keys()]).toEqual(["da.md"]);
   });
 
   it("loads a truncated text through the REST blob, keeping a BOM", async () => {
-    const full = "﻿ganz langer Text äöü\r\n";
+    const full = "\uFEFFganz langer Text äöü\r\n";
     const { fn, calls } = fakeFetch(
-      graphqlReply({ "lang.md": { text: "ganz la", isBinary: false, isTruncated: true, oid: "b10b" } }),
-      new Response(new TextEncoder().encode(full), { status: 200 }),
+      graphqlReply({ "lang.md": { text: "ganz la", byteSize: utf8Length(full), isBinary: false, isTruncated: true, oid: "b10b" } }),
+      rawReply(new TextEncoder().encode(full)),
     );
     const result = await createGitHub(TOKEN, fn).texts(REPO, "c0ffee", ["lang.md"]);
     expect(calls[1]!.url).toBe(`${API}/repos/beispiel/notizen/git/blobs/b10b`);
     expect(calls[1]!.headers.get("accept")).toBe("application/vnd.github.raw");
     expect(result.get("lang.md")).toBe(full);
+  });
+
+  it("reads the REST blob when the GraphQL text does not have byteSize bytes", async () => {
+    // E.g. GraphQL dropped a BOM or replaced invalid bytes: the text would not be byte-exact.
+    const full = "\uFEFFText mit BOM\n";
+    const { fn, calls } = fakeFetch(
+      graphqlReply({ "bom.md": { text: "Text mit BOM\n", byteSize: utf8Length(full), isBinary: false, isTruncated: false, oid: "b0b" } }),
+      rawReply(new TextEncoder().encode(full)),
+    );
+    const result = await createGitHub(TOKEN, fn).texts(REPO, "c0ffee", ["bom.md"]);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]!.url).toBe(`${API}/repos/beispiel/notizen/git/blobs/b0b`);
+    expect(result.get("bom.md")).toBe(full);
+  });
+
+  it("reads the REST blob when GraphQL gives no text for a non-binary blob", async () => {
+    const { fn, calls } = fakeFetch(
+      graphqlReply({ "leer.md": { text: null, byteSize: 5, isBinary: false, isTruncated: false, oid: "b1" } }),
+      rawReply(new TextEncoder().encode("hallo")),
+    );
+    const result = await createGitHub(TOKEN, fn).texts(REPO, "c0ffee", ["leer.md"]);
+    expect(calls[1]!.url).toBe(`${API}/repos/beispiel/notizen/git/blobs/b1`);
+    expect(result.get("leer.md")).toBe("hallo");
+  });
+
+  it("leaves out a file that is not valid UTF-8, never returning lossy text", async () => {
+    const invalid = new Uint8Array([0x61, 0x62, 0xff, 0xfe, 0x63]); // "ab", two invalid bytes, "c"
+    const { fn } = fakeFetch(
+      graphqlReply({ "kaputt.md": { text: "ab\uFFFD\uFFFDc", byteSize: 5, isBinary: false, isTruncated: false, oid: "b2" } }),
+      rawReply(invalid),
+    );
+    const result = await createGitHub(TOKEN, fn).texts(REPO, "c0ffee", ["da.md", "kaputt.md"]);
+    expect([...result.keys()]).toEqual(["da.md"]);
+    for (const text of result.values()) expect(text).not.toContain("\uFFFD");
+  });
+
+  it("asks for each path only once", async () => {
+    const { fn, calls } = fakeFetch(graphqlReply());
+    const result = await createGitHub(TOKEN, fn).texts(REPO, "c0ffee", ["a.md", "b.md", "a.md", "a.md"]);
+    expect(calls).toHaveLength(1);
+    const { variables } = calls[0]!.body as { variables: Record<string, string> };
+    expect(Object.keys(variables).filter((k) => /^e\d+$/.test(k)).map((k) => variables[k])).toEqual(["c0ffee:a.md", "c0ffee:b.md"]);
+    expect([...result.keys()]).toEqual(["a.md", "b.md"]);
+  });
+
+  it("fails the whole call when GraphQL reports errors next to partial data", async () => {
+    const { fn } = fakeFetch(
+      json({
+        data: { repository: { f0: textBlob("eins"), f1: null } },
+        errors: [{ type: "SERVICE_UNAVAILABLE", path: ["repository", "f1"], message: "Something went wrong" }],
+      }),
+    );
+    const err = await caught(createGitHub(TOKEN, fn).texts(REPO, "c0ffee", ["a.md", "b.md"]));
+    expect(err.kind).toBe("other");
+    expect(err.message).toContain("Something went wrong");
   });
 
   it("makes no request for an empty list", async () => {
@@ -247,23 +309,19 @@ describe("commitFiles", () => {
 
   function happyReplies() {
     return [
-      json({ sha: "blob1" }, 201),
-      json({ sha: "blob2" }, 201),
       json({ sha: "tree9" }, 201),
       json({ sha: "commit9" }, 201),
       json({ ref: "refs/heads/main", object: { sha: "commit9" } }, 200),
     ];
   }
 
-  it("creates blobs, tree, commit and moves the ref, in this order", async () => {
+  it("creates the tree with inline contents, then the commit, then moves the ref", async () => {
     const { fn, calls } = fakeFetch(...happyReplies());
     const sha = await createGitHub(TOKEN, fn).commitFiles(REPO, "parent1", "basetree1", files, "Karteikarten: 2 Wiederholungen");
     expect(sha).toBe("commit9");
 
     const base = `${API}/repos/beispiel/notizen/git`;
     expect(calls.map((c) => [c.method, c.url])).toEqual([
-      ["POST", `${base}/blobs`],
-      ["POST", `${base}/blobs`],
       ["POST", `${base}/trees`],
       ["POST", `${base}/commits`],
       ["PATCH", `${base}/refs/heads/main`],
@@ -272,29 +330,51 @@ describe("commitFiles", () => {
       expectStandardHeaders(c);
       expect(c.headers.get("content-type")).toBe("application/json");
     }
-    expect(calls[0]!.body).toEqual({ content: files.get("Fach/Eins.md"), encoding: "utf-8" });
-    expect(calls[1]!.body).toEqual({ content: "zweite", encoding: "utf-8" });
-    expect(calls[2]!.body).toEqual({
+    for (const c of calls) expect(c.init.cache).toBeUndefined();
+    expect(calls[0]!.body).toEqual({
       base_tree: "basetree1",
       tree: [
-        { path: "Fach/Eins.md", mode: "100644", type: "blob", sha: "blob1" },
-        { path: "Fächer/A & B/Zwei [x].md", mode: "100644", type: "blob", sha: "blob2" },
+        { path: "Fach/Eins.md", mode: "100644", type: "blob", content: files.get("Fach/Eins.md") },
+        { path: "Fächer/A & B/Zwei [x].md", mode: "100644", type: "blob", content: "zweite" },
       ],
     });
     // No author or committer: GitHub uses the token's user.
-    expect(calls[3]!.body).toEqual({ message: "Karteikarten: 2 Wiederholungen", tree: "tree9", parents: ["parent1"] });
-    expect(calls[4]!.body).toEqual({ sha: "commit9", force: false });
+    expect(calls[1]!.body).toEqual({ message: "Karteikarten: 2 Wiederholungen", tree: "tree9", parents: ["parent1"] });
+    expect(calls[2]!.body).toEqual({ sha: "commit9", force: false });
+  });
+
+  it("needs 3 requests however many files there are", async () => {
+    const many = new Map(Array.from({ length: 40 }, (_, i) => [`Fach/N${i}.md`, `Text ${i}`] as [string, string]));
+    const { fn, calls } = fakeFetch(...happyReplies());
+    await createGitHub(TOKEN, fn).commitFiles(REPO, "p", "t", many, "m");
+    expect(calls).toHaveLength(3);
+    expect((calls[0]!.body as { tree: unknown[] }).tree).toHaveLength(40);
+  });
+
+  it("rejects an empty file map before any request", async () => {
+    const { fn, calls } = fakeFetch();
+    const err = await caught(createGitHub(TOKEN, fn).commitFiles(REPO, "p", "t", new Map(), "m"));
+    expect(err.kind).toBe("other");
+    expect(calls).toHaveLength(0);
+  });
+
+  it("reports the real status when a response lacks its SHA", async () => {
+    const { fn } = fakeFetch(json({ url: "x" }, 201));
+    const err = await caught(createGitHub(TOKEN, fn).commitFiles(REPO, "p", "t", files, "m"));
+    expect(err.kind).toBe("other");
+    expect(err.status).toBe(201);
+    expect(err.message).toContain("POST /repos/beispiel/notizen/git/trees → 201");
   });
 
   it("encodes the branch in the ref update", async () => {
     const { fn, calls } = fakeFetch(...happyReplies());
     await createGitHub(TOKEN, fn).commitFiles({ ...REPO, branch: "lern/stand #1" }, "p", "t", files, "m");
-    expect(calls[4]!.url).toBe(`${API}/repos/beispiel/notizen/git/refs/heads/lern/stand%20%231`);
+    expect(calls[2]!.url).toBe(`${API}/repos/beispiel/notizen/git/refs/heads/lern/stand%20%231`);
   });
 
   it("maps 422 'not a fast forward' on the ref update to conflict", async () => {
     const replies = happyReplies();
-    replies[4] = json({ message: "Update is not a fast forward", status: "422" }, 422);
+    replies[2] = json({ message: "Update is not a fast forward", status: "422" }, 422);
     const { fn } = fakeFetch(...replies);
     const err = await caught(createGitHub(TOKEN, fn).commitFiles(REPO, "p", "t", files, "m"));
     expect(err.kind).toBe("conflict");
@@ -311,7 +391,7 @@ describe("commitFiles", () => {
   });
 
   it("stops at the first failing step", async () => {
-    const { fn, calls } = fakeFetch(json({ sha: "blob1" }, 201), json({ message: "Server Error" }, 500));
+    const { fn, calls } = fakeFetch(json({ sha: "tree9" }, 201), json({ message: "Server Error" }, 500));
     const err = await caught(createGitHub(TOKEN, fn).commitFiles(REPO, "p", "t", files, "m"));
     expect(err.kind).toBe("other");
     expect(calls).toHaveLength(2);
@@ -337,6 +417,7 @@ describe("error mapping", () => {
     ["403 secondary limit with retry-after", () => json({ message: "secondary rate limit" }, 403, { "retry-after": "60" }), "rate-limit", 403],
     ["403 secondary limit named only in the message", () => json({ message: "You have exceeded a secondary rate limit." }, 403), "rate-limit", 403],
     ["429 with x-ratelimit-remaining 0", () => json({ message: "Too Many Requests" }, 429, { "x-ratelimit-remaining": "0" }), "rate-limit", 429],
+    ["429 without rate headers", () => new Response("", { status: 429 }), "rate-limit", 429],
     ["404", () => json({ message: "Not Found" }, 404), "not-found", 404],
     ["500", () => json({ message: "Server Error" }, 500), "other", 500],
     ["502 with HTML body", () => new Response("<html>Bad gateway</html>", { status: 502 }), "other", 502],

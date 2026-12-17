@@ -46,6 +46,7 @@ const TEXTS_PER_QUERY = 50;
 const FILE_MODE = "100644";
 
 const enc = encodeURIComponent;
+const utf8 = new TextEncoder();
 const repoPath = (r: RepoRef) => `/repos/${enc(r.owner)}/${enc(r.repo)}`;
 /** Branch names may contain slashes; each segment is encoded on its own. */
 const branchPath = (branch: string) => branch.split("/").map(enc).join("/");
@@ -59,7 +60,9 @@ export function createGitHub(token: string, fetchImpl?: typeof fetch): GitHub {
   const fail = (message: string, status: number, kind: GitHubErrorKind) =>
     new GitHubError(redact(`GitHub ${message}`), status, kind);
 
-  async function send(method: string, path: string, body?: unknown, accept = ACCEPT_JSON): Promise<Response> {
+  type SendOptions = { body?: unknown; accept?: string; noStore?: boolean };
+
+  async function send(method: string, path: string, { body, accept = ACCEPT_JSON, noStore = false }: SendOptions = {}): Promise<Response> {
     const where = `${method} ${path}`;
     const headers: Record<string, string> = {
       Accept: accept,
@@ -67,15 +70,12 @@ export function createGitHub(token: string, fetchImpl?: typeof fetch): GitHub {
       "X-GitHub-Api-Version": API_VERSION,
     };
     if (body !== undefined) headers["Content-Type"] = "application/json";
+    const init: RequestInit = { method, headers };
+    if (body !== undefined) init.body = JSON.stringify(body);
+    if (noStore) init.cache = "no-store";
     let res: Response;
     try {
-      res = await doFetch(API + path, {
-        method,
-        headers,
-        body: body === undefined ? undefined : JSON.stringify(body),
-        // The app keeps its own copy; a cached branch head would be stale.
-        cache: "no-store",
-      });
+      res = await doFetch(API + path, init);
     } catch (e) {
       // fetch rejects (TypeError, or AbortError/TimeoutError) only when no response arrived.
       throw fail(`${where}: network error (${errorText(e)})`, 0, "network");
@@ -116,13 +116,14 @@ export function createGitHub(token: string, fetchImpl?: typeof fetch): GitHub {
     return parsed;
   }
 
-  async function call(method: string, path: string, body?: unknown): Promise<Json> {
-    return readJson(`${method} ${path}`, await send(method, path, body));
+  async function call(method: string, path: string, options?: SendOptions): Promise<{ data: Json; status: number }> {
+    const res = await send(method, path, options);
+    return { data: await readJson(`${method} ${path}`, res), status: res.status };
   }
 
   async function raw(r: RepoRef, sha: string): Promise<{ where: string; res: Response }> {
     const path = `${repoPath(r)}/git/blobs/${enc(sha)}`;
-    return { where: `GET ${path}`, res: await send("GET", path, undefined, ACCEPT_RAW) };
+    return { where: `GET ${path}`, res: await send("GET", path, { accept: ACCEPT_RAW }) };
   }
 
   async function readBody<T>(where: string, read: () => Promise<T>): Promise<T> {
@@ -133,36 +134,45 @@ export function createGitHub(token: string, fetchImpl?: typeof fetch): GitHub {
     }
   }
 
-  function requireSha(value: unknown, where: string, what: string): string {
-    if (typeof value !== "string" || value === "") throw fail(`${where}: response without ${what}`, 200, "other");
+  function requireSha(value: unknown, where: string, status: number, what: string): string {
+    if (typeof value !== "string" || value === "") throw fail(`${where} → ${status}: response without ${what}`, status, "other");
     return value;
   }
 
-  async function rawText(r: RepoRef, blobSha: string): Promise<string> {
+  /** The blob as UTF-8 text, byte-exact; null if it is not valid UTF-8. */
+  async function rawText(r: RepoRef, blobSha: string): Promise<string | null> {
     const { where, res } = await raw(r, blobSha);
     const bytes = await readBody(where, () => res.arrayBuffer());
-    // ignoreBOM keeps a byte order mark in the text, so writing it back preserves it.
-    return new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
+    try {
+      // ignoreBOM keeps a byte order mark in the text; fatal refuses lossy U+FFFD replacements.
+      return new TextDecoder("utf-8", { ignoreBOM: true, fatal: true }).decode(bytes);
+    } catch {
+      return null;
+    }
   }
 
   return {
     async headCommit(r) {
       const refPath = `${repoPath(r)}/git/ref/heads/${branchPath(r.branch)}`;
-      const ref = await call("GET", refPath);
-      const commitSha = requireSha(isObject(ref.object) ? ref.object.sha : undefined, `GET ${refPath}`, "commit SHA");
+      // Only the ref is read past the browser cache (GitHub allows max-age=60); everything
+      // addressed by SHA never changes.
+      const ref = await call("GET", refPath, { noStore: true });
+      const refObject = ref.data.object;
+      const commitSha = requireSha(isObject(refObject) ? refObject.sha : undefined, `GET ${refPath}`, ref.status, "commit SHA");
       const commitPath = `${repoPath(r)}/git/commits/${enc(commitSha)}`;
       const commit = await call("GET", commitPath);
-      const treeSha = requireSha(isObject(commit.tree) ? commit.tree.sha : undefined, `GET ${commitPath}`, "tree SHA");
+      const commitTree = commit.data.tree;
+      const treeSha = requireSha(isObject(commitTree) ? commitTree.sha : undefined, `GET ${commitPath}`, commit.status, "tree SHA");
       return { commitSha, treeSha };
     },
 
     async tree(r, treeSha) {
       const path = `${repoPath(r)}/git/trees/${enc(treeSha)}?recursive=1`;
-      const data = await call("GET", path);
+      const { data, status } = await call("GET", path);
       if (data.truncated === true) {
-        throw fail(`GET ${path} → 200: tree truncated, too many files for one request`, 200, "other");
+        throw fail(`GET ${path} → ${status}: tree truncated, too many files for one request`, status, "other");
       }
-      if (!Array.isArray(data.tree)) throw fail(`GET ${path} → 200: response without tree`, 200, "other");
+      if (!Array.isArray(data.tree)) throw fail(`GET ${path} → ${status}: response without tree`, status, "other");
       const entries: TreeEntry[] = [];
       for (const e of data.tree as unknown[]) {
         if (!isObject(e) || typeof e.path !== "string" || typeof e.sha !== "string") continue;
@@ -186,11 +196,11 @@ export function createGitHub(token: string, fetchImpl?: typeof fetch): GitHub {
         chunk.forEach((p, i) => {
           variables[`e${i}`] = `${commitSha}:${p}`;
           declarations.push(`$e${i}: String!`);
-          fields.push(`f${i}: object(expression: $e${i}) { ... on Blob { text isBinary isTruncated oid } }`);
+          fields.push(`f${i}: object(expression: $e${i}) { ... on Blob { text byteSize isBinary isTruncated oid } }`);
         });
         const query = `query(${declarations.join(", ")}) { repository(owner: $owner, name: $name) { ${fields.join(" ")} } }`;
         const where = "POST /graphql";
-        const res = await send("POST", "/graphql", { query, variables });
+        const res = await send("POST", "/graphql", { body: { query, variables } });
         const data = await readJson(where, res);
 
         // Any GraphQL error fails the whole request: a field nulled by an error must not
@@ -204,11 +214,18 @@ export function createGitHub(token: string, fetchImpl?: typeof fetch): GitHub {
         for (const [i, p] of chunk.entries()) {
           const obj = repository[`f${i}`];
           if (!isObject(obj) || obj.isBinary === true) continue; // missing, or not a blob, or binary
-          if (typeof obj.text === "string" && obj.isTruncated !== true) {
-            result.set(p, obj.text);
+          // GraphQL text is used only if it has every byte of the blob. Otherwise (cut off,
+          // missing, or lossy decoding) the REST blob is read instead.
+          const exact =
+            typeof obj.text === "string" &&
+            obj.isTruncated !== true &&
+            typeof obj.byteSize === "number" &&
+            utf8.encode(obj.text).length === obj.byteSize;
+          if (exact) {
+            result.set(p, obj.text as string);
           } else if (typeof obj.oid === "string") {
-            // GraphQL cuts large texts; the REST blob has every byte.
-            result.set(p, await rawText(r, obj.oid));
+            const text = await rawText(r, obj.oid);
+            if (text !== null) result.set(p, text); // not valid UTF-8: left out, like binary
           }
         }
       }
@@ -222,19 +239,17 @@ export function createGitHub(token: string, fetchImpl?: typeof fetch): GitHub {
 
     async commitFiles(r, parentSha, baseTreeSha, files, message) {
       const git = `${repoPath(r)}/git`;
-      const tree: Array<{ path: string; mode: string; type: "blob"; sha: string }> = [];
-      // One after the other: GitHub throttles bursts of content-creating requests.
-      for (const [path, content] of files) {
-        const blob = await call("POST", `${git}/blobs`, { content, encoding: "utf-8" });
-        tree.push({ path, mode: FILE_MODE, type: "blob", sha: requireSha(blob.sha, `POST ${git}/blobs`, "blob SHA") });
-      }
-      const newTree = await call("POST", `${git}/trees`, { base_tree: baseTreeSha, tree });
-      const treeSha = requireSha(newTree.sha, `POST ${git}/trees`, "tree SHA");
+      if (files.size === 0) throw fail(`commit to ${repoPath(r)}: no files to commit`, 0, "other");
+      // Contents go inline into the tree: 3 requests however many files, and no burst of
+      // blob creations for GitHub's secondary limits.
+      const tree = [...files].map(([path, content]) => ({ path, mode: FILE_MODE, type: "blob" as const, content }));
+      const newTree = await call("POST", `${git}/trees`, { body: { base_tree: baseTreeSha, tree } });
+      const treeSha = requireSha(newTree.data.sha, `POST ${git}/trees`, newTree.status, "tree SHA");
       // No author/committer: GitHub records the token's user.
-      const commit = await call("POST", `${git}/commits`, { message, tree: treeSha, parents: [parentSha] });
-      const commitSha = requireSha(commit.sha, `POST ${git}/commits`, "commit SHA");
+      const commit = await call("POST", `${git}/commits`, { body: { message, tree: treeSha, parents: [parentSha] } });
+      const commitSha = requireSha(commit.data.sha, `POST ${git}/commits`, commit.status, "commit SHA");
       // 422 "Update is not a fast forward" → kind "conflict" (see httpError).
-      await call("PATCH", `${git}/refs/heads/${branchPath(r.branch)}`, { sha: commitSha, force: false });
+      await call("PATCH", `${git}/refs/heads/${branchPath(r.branch)}`, { body: { sha: commitSha, force: false } });
       return commitSha;
     },
   };
