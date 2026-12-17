@@ -275,7 +275,6 @@ export function App({
   async function onReview(review: PendingReview) {
     try {
       await store.enqueue(review);
-      patchSync({ pending: (await store.queue()).length });
     } catch (e) {
       console.error("Karteikarten: Bewertung nicht gespeichert", e);
       setScreen({ kind: "stapel" });
@@ -285,6 +284,12 @@ export function App({
       });
       void reload().catch(() => undefined);
       return;
+    }
+    // The rating is saved; a failing count read only leaves the bar's number stale.
+    try {
+      patchSync({ pending: (await store.queue()).length });
+    } catch (e) {
+      console.error("Karteikarten: Warteschlange nicht lesbar", e);
     }
     scheduleUpload();
   }
