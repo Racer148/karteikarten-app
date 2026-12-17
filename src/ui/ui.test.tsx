@@ -191,6 +191,26 @@ describe("Einrichtung", () => {
     expect(store.setConfig).not.toHaveBeenCalled();
   });
 
+  it("entfernt Leerraum im Schlüssel und lehnt Zeichen ab, die in keinen HTTP-Header passen", async () => {
+    const store = storeWith({ config: null, files: [] });
+    renderApp(store);
+    fireEvent.input(await screen.findByLabelText("Repo"), { target: { value: "benutzer/notizen" } });
+    for (const bad of ["schlüssel", "github_pat_ab\u200Bcd", "github_pat_ab\u0007cd"]) {
+      fireEvent.input(screen.getByLabelText("Zugangsschlüssel"), { target: { value: bad } });
+      fireEvent.click(screen.getByRole("button", { name: "Verbinden" }));
+      expect(await screen.findByText(/Der Schlüssel enthält ungültige Zeichen/)).toBeTruthy();
+      expect(screen.queryByText(/Keine Verbindung/)).toBeNull();
+    }
+    expect(fake.backend.github).not.toHaveBeenCalled();
+    expect(fake.gh.headCommit).not.toHaveBeenCalled();
+    expect(store.setConfig).not.toHaveBeenCalled();
+
+    // Spaces and tabs from copying are removed, not rejected.
+    fireEvent.input(screen.getByLabelText("Zugangsschlüssel"), { target: { value: " github_pat_ab \tcd\u00A0" } });
+    fireEvent.click(screen.getByRole("button", { name: "Verbinden" }));
+    await waitFor(() => expect(fake.backend.github).toHaveBeenCalledWith("github_pat_abcd"));
+  });
+
   it("verbindet: prüft mit headCommit, speichert, lädt mit Fortschritt und bittet um dauerhaften Speicher", async () => {
     const persist = vi.fn(async () => true);
     Object.defineProperty(navigator, "storage", { configurable: true, value: { persist } });

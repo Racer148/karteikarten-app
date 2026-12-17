@@ -24,6 +24,9 @@ export type Connection = { config: Config; gh: GitHub; engine: Engine };
 /** "owner/name": GitHub user or organisation, then the repository name. */
 const REPO_FORMAT = /^([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\/([A-Za-z0-9._-]+)$/;
 
+/** Visible ASCII only: what an HTTP header value can carry (GitHub keys are letters, digits and "_"). */
+const VALID_KEY = /^[\x21-\x7E]+$/;
+
 export function parseRepo(input: string): { owner: string; repo: string } | null {
   const match = REPO_FORMAT.exec(input.trim());
   if (!match || match[2] === "." || match[2] === "..") return null;
@@ -109,9 +112,16 @@ export function Setup(props: {
       setError("Bitte das Repo als besitzer/name eingeben, z. B. benutzer/notizen.");
       return;
     }
-    const key = token.trim();
+    // Whitespace never belongs to a key (a line break or space from copying). Anything else
+    // outside visible ASCII cannot go into an HTTP header: fetch would fail like a lost
+    // connection, so it is named here instead.
+    const key = token.replace(/\s+/g, "");
     if (key === "") {
       setError("Bitte den Zugangsschlüssel einfügen.");
+      return;
+    }
+    if (!VALID_KEY.test(key)) {
+      setError("Der Schlüssel enthält ungültige Zeichen. Bitte erneut kopieren und einfügen.");
       return;
     }
     const config: Config = { repo: { ...parsed, branch: branch.trim() || "main" }, token: key };
