@@ -64,3 +64,5 @@ Bis der Konflikt gelöst ist, findet die App die betroffene Karte nicht. Ihre Be
 - Sie ändert nur die Lernstand-Kommentare (`<!--SR:…-->`), keinen anderen Text.
 - Sie liest nichts aus `Material/`, `Abschriften/`, `_System/Exporte/` oder Excalidraw-Dateien.
 - Sie spricht nur mit `api.github.com`. Der Schlüssel bleibt auf dem iPhone.
+
+Alle GitHub-Pages-Seiten desselben Kontos teilen sich einen Ursprung (`<konto>.github.io`) und könnten den gespeicherten Schlüssel lesen; veröffentliche unter diesem Konto daher keine weiteren Pages-Seiten mit fremdem Code oder widerrufe den Schlüssel, wenn du es doch tust.
