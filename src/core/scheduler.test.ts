@@ -22,6 +22,7 @@ function settingsWith(overrides: Partial<SrSettings> = {}): SrSettings {
 const TODAY = "2026-12-17";
 const empty = () => DueHistogram.fromSchedules([], TODAY);
 const overdue: Schedule = { due: "2026-12-13", interval: 10, ease: 250 }; // 4 days overdue
+const early: Schedule = { due: "2026-12-20", interval: 10, ease: 250 }; // due in 3 days
 
 function next(prev: Schedule | null, r: Response, s = settingsWith(), h = empty(), day = TODAY): string {
   return formatSchedule(nextSchedule(prev, r, day, s, h));
@@ -49,33 +50,41 @@ describe("nextSchedule (Werte aus main.js)", () => {
     expect(next(null, Response.Again)).toBe("!2026-12-17,0,230");
   });
 
-  it("4 Tage überfällige Karte", () => {
-    expect(next(overdue, Response.Good)).toBe("!2027-01-16,30,250");
-    expect(next(overdue, Response.Hard)).toBe("!2026-12-23,6,230");
-    expect(next(overdue, Response.Easy)).toBe("!2027-02-04,49,270");
+  // Plugin: CommentParser.parseSM2Schedule passes the delay as due − today, and
+  // osrSchedule clamps it at 0. Overdue cards get no bonus, early reviews do.
+  it("4 Tage überfällige Karte: keine Verspätung angerechnet", () => {
+    expect(next(overdue, Response.Good)).toBe("!2027-01-11,25,250");
+    expect(next(overdue, Response.Hard)).toBe("!2026-12-22,5,230");
+    expect(next(overdue, Response.Easy)).toBe("!2027-01-21,35,270");
     expect(next(overdue, Response.Again)).toBe("!2026-12-17,0,230");
+  });
+
+  it("früh wiederholte Karte: die Tage bis zur Fälligkeit zählen als Verspätung", () => {
+    expect(next(early, Response.Good)).toBe("!2027-01-15,29,250");
+    expect(next(early, Response.Hard)).toBe("!2026-12-22,5,230");
+    expect(next(early, Response.Easy)).toBe("!2027-02-01,46,270");
   });
 
   it("Lastausgleich wählt den am wenigsten belegten Tag im Fuzz-Bereich", () => {
     const h = DueHistogram.fromSchedules(
       [
-        ...Array.from({ length: 2 }, () => ({ due: "2027-01-15", interval: 29, ease: 250 })),
-        ...Array.from({ length: 5 }, () => ({ due: "2027-01-16", interval: 30, ease: 250 })),
-        ...Array.from({ length: 3 }, () => ({ due: "2027-01-17", interval: 31, ease: 250 })),
+        ...Array.from({ length: 2 }, () => ({ due: "2027-01-10", interval: 24, ease: 250 })),
+        ...Array.from({ length: 5 }, () => ({ due: "2027-01-11", interval: 25, ease: 250 })),
+        ...Array.from({ length: 3 }, () => ({ due: "2027-01-12", interval: 26, ease: 250 })),
       ],
       TODAY,
     );
-    expect(next(overdue, Response.Good, settingsWith(), h)).toBe("!2027-01-15,29,250");
+    // Good gives 25 (fuzz 1); day 24 is less used than 25 and 26.
+    expect(next(overdue, Response.Good, settingsWith(), h)).toBe("!2027-01-10,24,250");
   });
 
   it("ohne Lastausgleich bleibt das Intervall ungerundet, das Datum rundet wie moment.add", () => {
     expect(next(null, Response.Good, settingsWith({ loadBalance: false }))).toBe("!2026-12-20,2.5,250");
   });
 
-  it("früh wiederholt, nach Again, Ease-Untergrenze, Höchstintervall", () => {
-    expect(next({ due: "2026-12-20", interval: 10, ease: 250 }, Response.Good)).toBe("!2027-01-11,25,250");
+  it("nach Again, Ease-Untergrenze, Höchstintervall", () => {
     expect(next({ due: "2026-12-17", interval: 0, ease: 230 }, Response.Good)).toBe("!2026-12-19,2,230");
-    expect(next({ due: "2026-12-13", interval: 10, ease: 130 }, Response.Hard)).toBe("!2026-12-23,6,130");
+    expect(next({ due: "2026-12-13", interval: 10, ease: 130 }, Response.Hard)).toBe("!2026-12-22,5,130");
     expect(next(overdue, Response.Easy, settingsWith({ maximumInterval: 20 }))).toBe("!2027-01-06,20,270");
   });
 
@@ -99,14 +108,14 @@ describe("Sommerzeit (Europe/Berlin)", () => {
     else process.env.TZ = savedTz;
   });
 
-  it("Verspätung über die Zeitumstellung im Frühjahr zählt einen Tag weniger, wie im Plugin", () => {
-    // 12 Kalendertage, aber nur 12 d - 1 h: floor gibt 11.
-    expect(next({ due: "2026-03-20", interval: 10, ease: 250 }, Response.Good, settingsWith(), empty(), "2026-04-01")).toBe(
-      "!2026-05-10,39,250",
+  it("früh wiederholt über die Zeitumstellung im Frühjahr zählt einen Tag weniger, wie im Plugin", () => {
+    // 12 Kalendertage bis zur Fälligkeit, aber nur 12 d - 1 h: floor gibt 11.
+    expect(next({ due: "2026-04-01", interval: 10, ease: 250 }, Response.Good, settingsWith(), empty(), "2026-03-20")).toBe(
+      "!2026-04-28,39,250",
     );
     // Herbst: 12 d + 1 h gibt 12.
-    expect(next({ due: "2026-10-20", interval: 10, ease: 250 }, Response.Good, settingsWith(), empty(), "2026-11-01")).toBe(
-      "!2026-12-11,40,250",
+    expect(next({ due: "2026-11-01", interval: 10, ease: 250 }, Response.Good, settingsWith(), empty(), "2026-10-20")).toBe(
+      "!2026-11-29,40,250",
     );
   });
 });
@@ -180,9 +189,15 @@ describe("buttonLabels (textInterval, isMobile, deutsch)", () => {
   it("Monate und Jahre", () => {
     expect(buttonLabels(overdue, TODAY, settingsWith(), empty())).toEqual({
       [Response.Again]: "1m",
-      [Response.Hard]: "6t",
+      [Response.Hard]: "5t",
+      [Response.Good]: "25t",
+      [Response.Easy]: "1.1m",
+    });
+    expect(buttonLabels(early, TODAY, settingsWith(), empty())).toEqual({
+      [Response.Again]: "1m",
+      [Response.Hard]: "5t",
       [Response.Good]: "1m",
-      [Response.Easy]: "1.6m",
+      [Response.Easy]: "1.5m",
     });
     expect(buttonLabels({ due: TODAY, interval: 300, ease: 250 }, TODAY, settingsWith(), empty())[Response.Good]).toBe("2.1j");
   });

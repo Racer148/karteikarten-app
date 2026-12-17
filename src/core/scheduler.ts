@@ -1,7 +1,8 @@
 /**
  * The SM-2-OSR scheduler of the Spaced Repetition plugin (v1.15.4) for flashcards.
  * Port of `osrSchedule`, `SRAlgorithmOsr.cardGetNewSchedule`/`cardCalcUpdatedSchedule`,
- * `RepItemScheduleInfoOsr` (delay before review, SR comment format), `DueDateHistogram`
+ * `CommentParser.parseSM2Schedule` (delay before review), `RepItemScheduleInfoOsr` (SR comment
+ * format), `DueDateHistogram`
  * and `textInterval`/`formatScheduleInterval` from the plugin's main.js.
  *
  * Floating point operations keep the plugin's order so results are identical.
@@ -125,6 +126,19 @@ function momentDays(days: number): number {
 }
 
 /**
+ * The delay the plugin gives a card read from a note (CommentParser.parseSM2Schedule,
+ * main.js:36037): due − today in ms, between local midnights like its moments, so a DST
+ * change shifts it by an hour. Plugin: the sign is due − today, not today − due, so after
+ * osrSchedule's max(0, …) overdue cards get no bonus and cards reviewed early do.
+ *
+ * The plugin computes it once when the note is loaded; the app computes it at review
+ * time on purpose, so a session left open over midnight uses the new day.
+ */
+function delayBeforeReview(due: string, today: string): number {
+  return localMidnight(due).getTime() - localMidnight(today).getTime();
+}
+
+/**
  * The card's schedule after answering `r` on `today` (cardGetNewSchedule for new cards,
  * cardCalcUpdatedSchedule otherwise). Does not touch the histogram: after a review the
  * session decrements the old due day and increments the new interval, as the plugin does.
@@ -140,21 +154,15 @@ export function nextSchedule(
   const { interval, ease } =
     prev === null
       ? osrSchedule(r, INITIAL_INTERVAL, s.baseEase, 0, s, h)
-      : osrSchedule(
-          r,
-          prev.interval,
-          prev.ease,
-          // Local midnights like the plugin's moments, so a DST change shifts it by an hour.
-          localMidnight(today).getTime() - localMidnight(prev.due).getTime(),
-          s,
-          h,
-        );
+      : osrSchedule(r, prev.interval, prev.ease, delayBeforeReview(prev.due, today), s, h);
   return { due: addDays(today, momentDays(interval)), interval, ease };
 }
 
-/** German mobile strings of the plugin's locale (de.ts) used by textInterval. */
-function textInterval(interval: number | null): string {
-  if (interval === null) return "Neu";
+/**
+ * textInterval(interval, isMobile = true) with the German strings of the plugin's locale
+ * (de.ts). Its "Neu" branch for a missing interval is left out: every button has a schedule.
+ */
+function textInterval(interval: number): string {
   const m = Math.round(interval / 3.04375) / 10;
   const y = Math.round(interval / 36.525) / 10;
   if (m < 1) return `${interval}t`;
