@@ -363,12 +363,15 @@ export class SyncEngine {
         files,
         `Karteikarten (iPhone): ${committed} Wiederholungen`,
       );
-      // The branch now holds these texts: store them with their blob SHAs, so the notes are
-      // current without a refresh and the next refresh does not load them again. headSha
-      // stays, so that refresh still runs (other files may have changed).
-      const stored = await Promise.all(
-        [...files].map(async ([path, text]) => ({ path, sha: await gitBlobSha(text), text })),
-      );
+    }
+    // The branch now holds every file read here: the committed texts, and the others as read
+    // (also files whose reviews were all confirmed or dropped). Store them with their blob
+    // SHAs, so the notes are current without a refresh and the next refresh does not load
+    // them again. headSha stays, so that refresh still runs (other files may have changed).
+    // A failed attempt throws before this point and stores nothing.
+    const current = paths.filter((p) => texts.has(p)).map((p) => [p, files.get(p) ?? texts.get(p)!] as const);
+    if (current.length > 0) {
+      const stored = await Promise.all(current.map(async ([path, text]) => ({ path, sha: await gitBlobSha(text), text })));
       await store.putFiles(stored);
     }
     await store.removeFromQueue([...applied, ...dropped.keys()]);

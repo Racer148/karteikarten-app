@@ -805,7 +805,7 @@ describe("sync", () => {
   });
 });
 
-describe("upload stores what it committed", () => {
+describe("upload stores what it committed and read", () => {
   it("gitBlobSha is git's blob SHA", async () => {
     // `printf 'hello\n' | git hash-object --stdin`
     expect(await gitBlobSha("hello\n")).toBe("ce013625030ba8dba906f756967f9e9ca394464a");
@@ -841,6 +841,47 @@ describe("upload stores what it committed", () => {
     expect(gh.allTextPaths()).not.toContain(PHYSIK);
     expect(gh.allTextPaths()).not.toContain(CHEMIE);
     expect((await store.meta()).headSha).toBe(gh.ref);
+  });
+
+  it("files whose reviews were all dropped or confirmed are stored as read, without a commit", async () => {
+    const { gh, engine } = await refreshed();
+    // PHYSIK: rated on the Mac → r2 dropped. CHEMIE: an earlier commit landed, its answer was lost.
+    await enqueueAll(r3());
+    gh.refFaults = ["network-after-move"];
+    expect((await engine.upload()).error?.kind).toBe("network");
+    const ratedOnMac = physik.replace("2026-12-18,2,250", "2026-12-21,4,250");
+    gh.push({ [PHYSIK]: ratedOnMac });
+    await enqueueAll(r2());
+    gh.calls.commitFiles = [];
+
+    const report = await engine.upload();
+    expect(report.error).toBeUndefined();
+    expect(report.uploaded).toBe(1);
+    expect(report.dropped.map((d) => d.id)).toEqual(["r2"]);
+    expect(gh.calls.commitFiles).toHaveLength(0);
+
+    const tree = new Map((await gh.tree(REPO, gh.head.treeSha)).map((e) => [e.path, e.sha]));
+    const files = new Map((await store.files()).map((f) => [f.path, f]));
+    expect(files.get(PHYSIK)).toEqual({ path: PHYSIK, sha: tree.get(PHYSIK), text: ratedOnMac });
+    expect(files.get(CHEMIE)).toEqual({ path: CHEMIE, sha: tree.get(CHEMIE), text: chemieAfter });
+    // Not part of any review: not stored by the upload.
+    expect(files.has(SETTINGS_PATH)).toBe(false);
+  });
+
+  it("after a conflict only the texts of the successful attempt are stored", async () => {
+    const { gh, engine } = await refreshed();
+    await enqueueAll(r1(), r3());
+    const macEdit = chemie + "\nSalz::NaCl\n";
+    gh.beforeRefUpdate = () => gh.push({ [CHEMIE]: macEdit });
+
+    const report = await engine.upload();
+    expect(report.error).toBeUndefined();
+    expect(gh.calls.commitFiles).toHaveLength(2);
+    const tree = new Map((await gh.tree(REPO, gh.head.treeSha)).map((e) => [e.path, e.sha]));
+    const files = new Map((await store.files()).map((f) => [f.path, f]));
+    expect(files.get(CHEMIE)?.text).toBe(gh.file(CHEMIE));
+    expect(files.get(CHEMIE)?.sha).toBe(tree.get(CHEMIE));
+    expect(files.get(PHYSIK)?.sha).toBe(tree.get(PHYSIK));
   });
 
   it("a failed commit stores nothing", async () => {
