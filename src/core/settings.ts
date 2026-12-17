@@ -98,25 +98,33 @@ function upgradeSettings(settings: Stored): void {
   }
 }
 
+/** Defaults overlaid with the stored values, reduced to SrSettings. Arrays are copied so callers never share them. */
+function pickSettings(stored: Stored): SrSettings {
+  const merged: Stored = { ...DEFAULT_SETTINGS, ...stored };
+  return Object.fromEntries(
+    Object.keys(DEFAULT_SETTINGS).map((key) => {
+      const value = merged[key];
+      return [key, Array.isArray(value) ? [...value] : value];
+    }),
+  ) as SrSettings;
+}
+
 export function parseSettings(dataJson: string): { settings: SrSettings; problems: string[] } {
   let data: unknown;
   try {
     data = JSON.parse(dataJson);
   } catch {
     return {
-      settings: { ...DEFAULT_SETTINGS },
+      settings: pickSettings({}),
       problems: ["Die Einstellungen des Plugins (data.json) sind kein gültiges JSON. Die App nutzt die Vorgaben des Plugins."],
     };
   }
 
   // Like the plugin: migrate stored settings first, then fill gaps with the defaults.
-  const stored: Stored = isObject(data) && isObject(data.settings) ? { ...data.settings } : {};
-  if (isObject(data) && data.settings) upgradeSettings(stored);
-  const merged: Stored = { ...DEFAULT_SETTINGS, ...stored };
-
-  const settings = Object.fromEntries(
-    Object.keys(DEFAULT_SETTINGS).map((key) => [key, merged[key]]),
-  ) as SrSettings;
+  const rawSettings = isObject(data) ? data.settings : undefined;
+  const stored: Stored = isObject(rawSettings) ? { ...rawSettings } : {};
+  if (isObject(rawSettings)) upgradeSettings(stored);
+  const settings = pickSettings(stored);
 
   const problems: string[] = [];
   if (settings.algorithm !== "SM-2-OSR") {

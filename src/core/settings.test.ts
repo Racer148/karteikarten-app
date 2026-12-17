@@ -130,6 +130,17 @@ describe("parseSettings mit synthetischen Daten", () => {
     expect(problems[0]).toContain("FILE");
   });
 
+  it("gibt Listen als Kopien heraus, Änderungen wirken nicht auf den nächsten Aufruf", () => {
+    const first = parseSettings("{}").settings;
+    first.flashcardTags.push("#fremd");
+    first.flashcardTagsToIgnore.push("#fremd");
+    first.clozePatterns.length = 0;
+    parseSettings("{ kein json").settings.flashcardTags.push("#fremd");
+
+    expect(parseSettings("{}").settings).toEqual(PLUGIN_DEFAULTS);
+    expect(parseSettings("{ kein json").settings).toEqual(PLUGIN_DEFAULTS);
+  });
+
   it("meldet ungültiges JSON und liefert die Plugin-Vorgaben", () => {
     const { settings, problems } = parseSettings("{ kein json");
     expect(settings).toEqual(PLUGIN_DEFAULTS);
