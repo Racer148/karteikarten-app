@@ -3,7 +3,8 @@ import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { PendingReview } from "../core/writer";
 import { GitHubError, type GitHub, type RepoRef, type TreeEntry } from "./github";
-import { SETTINGS_PATH, SyncEngine, gitBlobSha, isExcludedPath } from "./engine";
+import { SETTINGS_PATH, SyncEngine, isExcludedPath } from "./engine";
+import { gitBlobSha } from "./gitsha";
 import { openStore, type Store } from "./store";
 
 // --- In-memory GitHub -------------------------------------------------------------------

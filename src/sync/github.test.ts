@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createGitHub, GitHubError, type RepoRef } from "./github";
+import { gitBlobSha } from "./gitsha";
 
 const TOKEN = "github_pat_TESTTOKEN_0123456789abcdef";
 const API = "https://api.github.com";
@@ -399,6 +400,49 @@ describe("commitFiles", () => {
     const err = await caught(createGitHub(TOKEN, fn).commitFiles(REPO, "p", "t", files, "m"));
     expect(err.kind).toBe("other");
     expect(err.status).toBe(422);
+  });
+
+  it("checks the new tree against the contents before the commit", async () => {
+    const eins = files.get("Fach/Eins.md")!;
+    const replies = happyReplies();
+    // The response lists the full tree (base_tree): unrelated paths and directories too.
+    replies[0] = json(
+      {
+        sha: "tree9",
+        truncated: false,
+        tree: [
+          { path: "Fach", type: "tree", sha: "d1" },
+          { path: "Fach/Eins.md", type: "blob", sha: await gitBlobSha(eins) },
+          { path: "Fächer/A & B/Zwei [x].md", type: "blob", sha: await gitBlobSha("zweite") },
+          { path: "Andere.md", type: "blob", sha: "0123" },
+        ],
+      },
+      201,
+    );
+    const { fn, calls } = fakeFetch(...replies);
+    expect(await createGitHub(TOKEN, fn).commitFiles(REPO, "p", "t", files, "m")).toBe("commit9");
+    expect(calls).toHaveLength(3);
+  });
+
+  it("a tree with other content for a committed path throws before the commit and the ref update", async () => {
+    const tree = [
+      { path: "Fach/Eins.md", type: "blob", sha: await gitBlobSha("etwas anderes") },
+      { path: "Fächer/A & B/Zwei [x].md", type: "blob", sha: await gitBlobSha("zweite") },
+    ];
+    const { fn, calls } = fakeFetch(json({ sha: "tree9", tree }, 201));
+    const err = await caught(createGitHub(TOKEN, fn).commitFiles(REPO, "p", "t", files, "m"));
+    expect(err.kind).toBe("other");
+    expect(err.message).toContain("Fach/Eins.md");
+    expect(calls).toHaveLength(1);
+    expectNoToken(err);
+  });
+
+  it("skips the check for paths a truncated or partial listing leaves out", async () => {
+    const replies = happyReplies();
+    replies[0] = json({ sha: "tree9", truncated: true, tree: [{ path: "Fach", type: "tree", sha: "d1" }] }, 201);
+    const { fn, calls } = fakeFetch(...replies);
+    expect(await createGitHub(TOKEN, fn).commitFiles(REPO, "p", "t", files, "m")).toBe("commit9");
+    expect(calls).toHaveLength(3);
   });
 
   it("stops at the first failing step", async () => {

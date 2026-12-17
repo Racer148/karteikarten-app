@@ -6,6 +6,8 @@
  * names method, path and status but never the token.
  */
 
+import { gitBlobSha } from "./gitsha";
+
 export type RepoRef = { owner: string; repo: string; branch: string };
 export type TreeEntry = { path: string; sha: string; type: "blob" | "tree"; size?: number };
 export type GitHubErrorKind = "auth" | "not-found" | "conflict" | "rate-limit" | "network" | "other";
@@ -32,7 +34,10 @@ export interface GitHub {
   texts(r: RepoRef, commitSha: string, paths: string[]): Promise<Map<string, string>>;
   /** Raw blob content, e.g. an image. */
   blob(r: RepoRef, sha: string): Promise<Blob>;
-  /** One commit on top of `parentSha` that replaces the given files; moves the branch without force. Returns the new commit SHA. */
+  /**
+   * One commit on top of `parentSha` that replaces the given files; moves the branch without force. Returns the new commit SHA.
+   * The new tree is checked against the contents first: a mismatch throws (kind "other") before the commit exists.
+   */
   commitFiles(r: RepoRef, parentSha: string, baseTreeSha: string, files: Map<string, string>, message: string): Promise<string>;
 }
 
@@ -248,6 +253,7 @@ export function createGitHub(token: string, fetchImpl?: typeof fetch): GitHub {
       const tree = [...files].map(([path, content]) => ({ path, mode: FILE_MODE, type: "blob" as const, content }));
       const newTree = await call("POST", `${git}/trees`, { body: { base_tree: baseTreeSha, tree } });
       const treeSha = requireSha(newTree.data.sha, `POST ${git}/trees`, newTree.status, "tree SHA");
+      await verifyTree(`POST ${git}/trees`, newTree, files);
       // No author/committer: GitHub records the token's user.
       const commit = await call("POST", `${git}/commits`, { body: { message, tree: treeSha, parents: [parentSha] } });
       const commitSha = requireSha(commit.data.sha, `POST ${git}/commits`, commit.status, "commit SHA");
@@ -256,6 +262,28 @@ export function createGitHub(token: string, fetchImpl?: typeof fetch): GitHub {
       return commitSha;
     },
   };
+
+  /**
+   * Checks that the new tree holds exactly the committed bytes before anything points to it:
+   * each committed path listed in the response must carry the blob SHA of its content. The
+   * listing may be cut off (truncated) or leave out nested paths; a path not listed is not
+   * checked.
+   */
+  async function verifyTree(where: string, newTree: { data: Json; status: number }, files: Map<string, string>) {
+    const listed = new Map<string, string>();
+    if (Array.isArray(newTree.data.tree)) {
+      for (const e of newTree.data.tree as unknown[]) {
+        if (isObject(e) && e.type === "blob" && typeof e.path === "string" && typeof e.sha === "string") listed.set(e.path, e.sha);
+      }
+    }
+    for (const [path, content] of files) {
+      const sha = listed.get(path);
+      if (sha === undefined) continue;
+      if (sha !== (await gitBlobSha(content))) {
+        throw fail(`${where} → ${newTree.status}: tree holds other content for ${path}`, newTree.status, "other");
+      }
+    }
+  }
 
   function graphqlError(where: string, status: number, errors: GraphQLError[]): GitHubError {
     const types = errors.map((e) => (typeof e.type === "string" ? e.type : ""));
