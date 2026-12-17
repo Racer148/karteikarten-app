@@ -44,7 +44,7 @@ const DUMMY_DUE_DATE_FOR_NEW_CARD = "2000-01-01";
 const INITIAL_INTERVAL = 1;
 /** The SR comment as the parser finds it (`Question.srComment`). */
 const SR_COMMENT = /<!--SR:.+?-->/;
-const BOM = "﻿";
+const BOM = "\uFEFF";
 
 /**
  * The text that identifies a question in a PendingReview: `originalText` without the SR
@@ -57,13 +57,17 @@ export function reviewQuestionText(originalText: string): string {
 }
 
 /**
- * Applies the reviews to one note, in the order of `reviewedAt`. A review is applied only
+ * Applies the reviews to one note, in the order of `reviewedAt`. All reviews must have the
+ * same `path` (one call per file); anything else throws. A review is applied only
  * if its question is found exactly once (same `reviewQuestionText`, card index in range) and
  * the question's current SR comment equals `seenComment`; otherwise it is dropped and the
  * text stays as it was. A later review of the same question sees the comment written by an
  * earlier one.
  */
 export function applyReviews(fileText: string, reviews: PendingReview[], s: SrSettings): ApplyResult {
+  if (reviews.some((review) => review.path !== reviews[0]!.path)) {
+    throw new Error("applyReviews: alle Wiederholungen müssen zur selben Datei gehören");
+  }
   const bom = fileText.startsWith(BOM) ? BOM : "";
   let body = fileText.slice(bom.length);
   const applied: string[] = [];
@@ -95,7 +99,7 @@ function applyReview(body: string, review: PendingReview, s: SrSettings): string
     return notFound;
   }
 
-  const comment = formatScheduleComment(question, review, s);
+  const comment = commentAfterReview(question, review.cardIndex, review.newSchedule, s);
   const edit = writeComment(body, question, comment, s);
   if (edit === null) return notFound;
 
@@ -110,8 +114,11 @@ function applyReview(body: string, review: PendingReview, s: SrSettings): string
  * schedule; every other card keeps its segment of the current comment verbatim (even if the
  * parser could not read its date), else its schedule read from the text, else the plugin's
  * placeholder for new cards.
+ *
+ * This is exactly the comment `applyReviews` writes. Use it as the `seenComment` of a second
+ * review of the same question that is queued before the first one is uploaded.
  */
-function formatScheduleComment(question: Question, review: PendingReview, s: SrSettings): string {
+export function commentAfterReview(question: Question, cardIndex: number, newSchedule: Schedule, s: SrSettings): string {
   const inner = question.srComment?.match(/<!--SR:(.+?)-->/)?.[1];
   // Same segmentation as the parser (NotesDataStore.createSchedule).
   const segments = inner
@@ -122,7 +129,7 @@ function formatScheduleComment(question: Question, review: PendingReview, s: SrS
         .map((segment) => "!" + segment)
     : [];
   const parts = question.cards.map((card, i) => {
-    if (i === review.cardIndex) return formatSchedule(review.newSchedule);
+    if (i === cardIndex) return formatSchedule(newSchedule);
     const existing = segments[i];
     if (existing !== undefined) return existing;
     if (card.schedule) return formatSchedule(card.schedule);
@@ -136,7 +143,8 @@ type Line = { content: string; eol: string };
 /** Lines with their own endings; joining content + eol gives the text back byte for byte. */
 function splitLines(text: string): Line[] {
   const lines: Line[] = [];
-  // Same line breaks as the parser (splitTextIntoLineArray): \r\n, \r and \n.
+  // Splits on \r\n, \r and \n. The parser does not split on a lone \r; such a file then
+  // fails to locate the question and the review is dropped, never written wrongly.
   const re = /\r\n|\r|\n/g;
   let start = 0;
   for (let m = re.exec(text); m !== null; m = re.exec(text)) {

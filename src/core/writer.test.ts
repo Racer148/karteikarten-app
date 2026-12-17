@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parseNote } from "./parser";
 import { parseSettings, type SrSettings } from "./settings";
-import { applyReviews, reviewQuestionText, type PendingReview } from "./writer";
+import { applyReviews, commentAfterReview, reviewQuestionText, type PendingReview } from "./writer";
 
 const defaults = (over: Partial<SrSettings> = {}): SrSettings => ({ ...parseSettings("{}").settings, ...over });
 const PATH = "Ordner/Notiz.md";
@@ -68,11 +68,11 @@ describe("applyReviews: neue SR-Kommentare", () => {
   });
 
   it("BOM bleibt erhalten", () => {
-    const original = "﻿" + threeCardLines.join("\n");
+    const original = "\uFEFF" + threeCardLines.join("\n");
     const result = applyReviews(original, [review({ questionText: card2Text })], defaults());
     expectSameBytes(
       result.text,
-      "﻿" + withLineAfter(threeCardLines, card2LastLine, "<!--SR:!2026-12-20,3,250-->"),
+      "\uFEFF" + withLineAfter(threeCardLines, card2LastLine, "<!--SR:!2026-12-20,3,250-->"),
     );
   });
 
@@ -309,5 +309,41 @@ describe.skipIf(!existsSync(referenceFile) || !existsSync(dataJsonFile))("applyR
     // Bytes außerhalb des SR-Kommentars bleiben gleich: Entfernt man die SR-Kommentar-Zeile(n), ist alles wie vorher.
     const strip = (t: string) => t.replace(/\r?\n<!--SR:[^\n]*-->(?=\r?\n|$)/g, "").replace(/ ?<!--SR:[^\n]*?-->/g, "");
     expectSameBytes(strip(result.text), strip(text));
+  });
+});
+
+describe("commentAfterReview", () => {
+  it("liefert genau den geschriebenen Kommentar, als seenComment einer zweiten Bewertung derselben Frage", () => {
+    const s = defaults();
+    const text = "#flashcards\n\nDie ==Sonne== ist ==heiß==\n<!--SR:!2026-12-24,7,250!2026-12-30,9,270-->\n";
+    const question = parseNote(PATH, text, s).questions[0]!;
+    const questionText = reviewQuestionText(question.originalText);
+    const first = review({
+      questionText,
+      cardIndex: 0,
+      seenComment: question.srComment,
+      newSchedule: { due: "2027-01-10", interval: 17, ease: 250 },
+      reviewedAt: "2026-12-17T10:00:00.000Z",
+    });
+    const second = review({
+      questionText,
+      cardIndex: 1,
+      seenComment: commentAfterReview(question, 0, first.newSchedule, s),
+      newSchedule: { due: "2027-01-20", interval: 27, ease: 270 },
+      reviewedAt: "2026-12-17T10:01:00.000Z",
+    });
+    const result = applyReviews(text, [first, second], s);
+    expect(result.dropped).toEqual([]);
+    expect(result.applied).toEqual([first.id, second.id]);
+    expectSameBytes(result.text, "#flashcards\n\nDie ==Sonne== ist ==heiß==\n<!--SR:!2027-01-10,17,250!2027-01-20,27,270-->\n");
+  });
+});
+
+describe("applyReviews: Vorbedingung", () => {
+  it("Bewertungen aus verschiedenen Dateien → Fehler statt falscher Datei", () => {
+    const text = "#flashcards\n\nFrage::Antwort\n";
+    const a = review({ questionText: "Frage::Antwort" });
+    const b = review({ questionText: "Frage::Antwort", path: "Anderer/Ordner.md" });
+    expect(() => applyReviews(text, [a, b], defaults())).toThrow();
   });
 });
