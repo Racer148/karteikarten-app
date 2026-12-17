@@ -47,6 +47,8 @@ const ACCEPT_JSON = "application/vnd.github+json";
 const ACCEPT_RAW = "application/vnd.github.raw";
 /** Paths per GraphQL request. */
 const TEXTS_PER_QUERY = 50;
+/** Longest wait for one request, from sending to the last byte of the response. */
+export const REQUEST_TIMEOUT_MS = 30_000;
 /** File mode of a regular, non-executable file. */
 const FILE_MODE = "100644";
 
@@ -65,9 +67,13 @@ export function createGitHub(token: string, fetchImpl?: typeof fetch): GitHub {
   const fail = (message: string, status: number, kind: GitHubErrorKind) =>
     new GitHubError(redact(`GitHub ${message}`), status, kind);
 
-  type SendOptions = { body?: unknown; accept?: string; noStore?: boolean };
+  type SendOptions = { body?: unknown; accept?: string; noStore?: boolean; signal?: AbortSignal };
 
-  async function send(method: string, path: string, { body, accept = ACCEPT_JSON, noStore = false }: SendOptions = {}): Promise<Response> {
+  async function send(
+    method: string,
+    path: string,
+    { body, accept = ACCEPT_JSON, noStore = false, signal }: SendOptions = {},
+  ): Promise<Response> {
     const where = `${method} ${path}`;
     const headers: Record<string, string> = {
       Accept: accept,
@@ -78,16 +84,23 @@ export function createGitHub(token: string, fetchImpl?: typeof fetch): GitHub {
     const init: RequestInit = { method, headers };
     if (body !== undefined) init.body = JSON.stringify(body);
     if (noStore) init.cache = "no-store";
+    // The timeout also covers reading the body: a stalled response must not hang a sync.
+    const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+    init.signal = signal ? AbortSignal.any([signal, timeout]) : timeout;
     let res: Response;
     try {
       res = await doFetch(API + path, init);
     } catch (e) {
       // fetch rejects (TypeError, or AbortError/TimeoutError) only when no response arrived.
+      if (timeout.aborted) throw timedOut(where);
       throw fail(`${where}: network error (${errorText(e)})`, 0, "network");
     }
     if (!res.ok) throw await httpError(where, res);
     return res;
   }
+
+  const timedOut = (where: string) =>
+    fail(`${where}: Zeitüberschreitung, keine Antwort nach ${REQUEST_TIMEOUT_MS / 1000} s`, 0, "network");
 
   async function httpError(where: string, res: Response): Promise<GitHubError> {
     let detail = "";
@@ -114,6 +127,7 @@ export function createGitHub(token: string, fetchImpl?: typeof fetch): GitHub {
     try {
       parsed = await res.json();
     } catch (e) {
+      if (isAbort(e)) throw timedOut(where);
       if (e instanceof TypeError) throw fail(`${where}: network error while reading (${errorText(e)})`, 0, "network");
       throw fail(`${where} → ${res.status}: unreadable response`, res.status, "other");
     }
@@ -135,6 +149,7 @@ export function createGitHub(token: string, fetchImpl?: typeof fetch): GitHub {
     try {
       return await read();
     } catch (e) {
+      if (isAbort(e)) throw timedOut(where);
       throw fail(`${where}: network error while reading (${errorText(e)})`, 0, "network");
     }
   }
@@ -299,6 +314,11 @@ export function createGitHub(token: string, fetchImpl?: typeof fetch): GitHub {
 
 function isObject(v: unknown): v is Json {
   return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/** A read cut off by the request's signal (the timeout). */
+function isAbort(e: unknown): boolean {
+  return e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError");
 }
 
 /** Only the error name: a message from fetch could carry request details. */

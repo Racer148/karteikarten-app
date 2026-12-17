@@ -493,6 +493,55 @@ describe("error mapping", () => {
     });
   }
 
+  it("every request times out after 30 s; a timeout is a network error without the token", async () => {
+    const controller = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(controller.signal);
+    try {
+      // A server that never answers: fetch settles only through the signal.
+      const fn = vi.fn<typeof fetch>(
+        (_input, init) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => reject(init.signal!.reason));
+          }),
+      );
+      const pending = caught(createGitHub(TOKEN, fn).headCommit(REPO));
+      await vi.waitFor(() => expect(fn).toHaveBeenCalled());
+      expect(timeout).toHaveBeenCalledWith(30_000);
+      expect(fn.mock.calls[0]![1]!.signal).toBe(controller.signal);
+      controller.abort(new DOMException("signal timed out", "TimeoutError"));
+      const err = await pending;
+      expect(err.kind).toBe("network");
+      expect(err.status).toBe(0);
+      expect(err.message).toContain("Zeitüberschreitung");
+      expectNoToken(err);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it("a timeout while reading the body is a network error too", async () => {
+    const controller = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(controller.signal);
+    try {
+      const stalled = new Response(new ReadableStream({ start() {} }), { status: 200 });
+      const fn = vi.fn<typeof fetch>(async () => stalled);
+      // Headers arrived, the body stalls until the timeout fires.
+      vi.spyOn(stalled, "json").mockImplementation(() => {
+        const body = new Promise((_resolve, reject) =>
+          controller.signal.addEventListener("abort", () => reject(controller.signal.reason)),
+        );
+        controller.abort(new DOMException("signal timed out", "TimeoutError"));
+        return body;
+      });
+      const err = await caught(createGitHub(TOKEN, fn).tree(REPO, "7ree"));
+      expect(err.kind).toBe("network");
+      expect(err.message).toContain("Zeitüberschreitung");
+      expectNoToken(err);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
   it("treats a 200 with an unreadable body as other", async () => {
     const { fn } = fakeFetch(new Response("not json", { status: 200 }));
     const err = await caught(createGitHub(TOKEN, fn).tree(REPO, "7ree"));
