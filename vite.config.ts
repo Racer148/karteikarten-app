@@ -6,7 +6,7 @@ import { VitePWA } from "vite-plugin-pwa";
 // needs inline scripts and a WebSocket for HMR.
 const CSP =
   "default-src 'self'; connect-src https://api.github.com; img-src 'self' blob: data:; " +
-  "style-src 'self' 'unsafe-inline'; font-src 'self'";
+  "style-src 'self' 'unsafe-inline'; font-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'";
 
 function csp(): Plugin {
   return {
