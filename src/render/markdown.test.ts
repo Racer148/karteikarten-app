@@ -132,7 +132,9 @@ describe("renderMarkdown: Bereinigung", () => {
     const root = dom(
       '<img src="x.png" srcset="https://example.com/a.png 2x" sizes="10px"> ' +
         '<picture><source srcset="https://example.com/b.png"><img src="y.png"></picture> ' +
-        '<svg><image href="https://example.com/c.png"></image><image xlink:href="https://example.com/d.png"></image></svg>',
+        '<svg><image href="https://example.com/c.png"></image><image xlink:href="https://example.com/d.png"></image>' +
+        '<image href="ht&#9;tps://example.com/e.png"></image><image href="&#1;https://example.com/f.png"></image>' +
+        '<image href="/\\example.com/g.png"></image></svg>',
     );
     expect(root.querySelector("[srcset], [sizes]")).toBeNull();
     for (const el of root.querySelectorAll("*")) {

@@ -169,7 +169,9 @@ const CLOZE_HIDDEN = /^\s*color\s*:\s*var\(--code-comment\)\s*;?\s*$/i;
 
 /** An URL that would load from outside the app: any scheme (except data:image) or `//host`. */
 function isForeignUrl(url: string): boolean {
-  return /^([a-z][a-z0-9+.-]*:|\/\/)/i.test(url.trim()) && !/^data:image\//i.test(url.trim());
+  // Normalise like a browser's URL parser: control characters and spaces vanish, "\" acts as "/".
+  const u = url.replace(/[\u0000-\u0020\u007f]/g, "").replace(/\\/g, "/");
+  return /^([a-z][a-z0-9+.-]*:|\/\/)/i.test(u) && !/^data:image\//i.test(u);
 }
 
 function safeDecode(src: string): string {
