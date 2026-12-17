@@ -405,7 +405,7 @@ describe("commitFiles", () => {
   it("checks the new tree against the contents before the commit", async () => {
     const eins = files.get("Fach/Eins.md")!;
     const replies = happyReplies();
-    // The response lists the full tree (base_tree): unrelated paths and directories too.
+    // Synthetic response that lists nested paths too (GitHub itself lists only the top level).
     replies[0] = json(
       {
         sha: "tree9",

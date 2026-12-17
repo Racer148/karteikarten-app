@@ -70,12 +70,12 @@ export function createGitHub(token: string, fetchImpl?: typeof fetch): GitHub {
   const fail = (message: string, status: number, kind: GitHubErrorKind) =>
     new GitHubError(redact(`GitHub ${message}`), status, kind);
 
-  type SendOptions = { body?: unknown; accept?: string; noStore?: boolean; signal?: AbortSignal };
+  type SendOptions = { body?: unknown; accept?: string; noStore?: boolean };
 
   async function send(
     method: string,
     path: string,
-    { body, accept = ACCEPT_JSON, noStore = false, signal }: SendOptions = {},
+    { body, accept = ACCEPT_JSON, noStore = false }: SendOptions = {},
   ): Promise<Response> {
     const where = `${method} ${path}`;
     const headers: Record<string, string> = {
@@ -89,7 +89,7 @@ export function createGitHub(token: string, fetchImpl?: typeof fetch): GitHub {
     if (noStore) init.cache = "no-store";
     // The timeout also covers reading the body: a stalled response must not hang a sync.
     const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
-    init.signal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    init.signal = timeout;
     let res: Response;
     try {
       res = await doFetch(API + path, init);
@@ -283,9 +283,9 @@ export function createGitHub(token: string, fetchImpl?: typeof fetch): GitHub {
 
   /**
    * Checks that the new tree holds exactly the committed bytes before anything points to it:
-   * each committed path listed in the response must carry the blob SHA of its content. The
-   * listing may be cut off (truncated) or leave out nested paths; a path not listed is not
-   * checked.
+   * each committed path listed in the response must carry the blob SHA of its content.
+   * GitHub lists only the new tree's top level, so in practice this checks root-level files;
+   * nested paths and cut-off (truncated) listings are not checked.
    */
   async function verifyTree(where: string, newTree: { data: Json; status: number }, files: Map<string, string>) {
     const listed = new Map<string, string>();
