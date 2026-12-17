@@ -151,6 +151,7 @@ export function buildDeckTree(notes: ParsedNote[], today: string): DeckNode[] {
 // --- Iteration (main.js "src/data/data-structures/deck/deck-tree-iterator.ts") ---
 
 type ListType = "new" | "due";
+/** Random number source, expected in [0, 1) like Math.random. */
 type Rng = () => number;
 
 /**
@@ -175,7 +176,9 @@ const deckOrderOf = (value: string): DeckOrder =>
   value === "PrevDeckComplete_Random" ? value : "PrevDeckComplete_Sequential";
 
 /** RandomNumberProvider.getInteger with an injectable source. */
-const randomInteger = (rng: Rng, lower: number, upper: number) => Math.floor(rng() * (upper - lower + 1)) + lower;
+/** Like the plugin's randomInteger; the result is clamped so an rng returning 1 cannot overshoot. */
+const randomInteger = (rng: Rng, lower: number, upper: number) =>
+  Math.min(upper, Math.floor(rng() * (upper - lower + 1)) + lower);
 
 /** WeightedRandomNumber.getRandomValues: [key, index within its weight]. Keys are ascending integers. */
 function weightedRandom(rng: Rng, weights: Array<[number, number]>): [number, number] {
@@ -348,6 +351,10 @@ export class Session {
     }
   }
 
+  /**
+   * The card to show, or null when the session is done. The ref points into the session's
+   * own copy: after answer() its question.srComment and card.schedule show the new state.
+   */
   current(): CardRef | null {
     return this.cur;
   }

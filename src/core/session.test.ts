@@ -156,6 +156,12 @@ describe("Session: Reihenfolge", () => {
     expect(fronts(session)).toEqual(["A1", "Zwei"]);
   });
 
+  it("eine Zufallsquelle, die genau 1 liefert, beendet die Sitzung nicht vorzeitig", () => {
+    const notes = [note("A.md", "a", card("N1"), card("D1", OVERDUE), card("D2", DUE_TODAY))];
+    const session = new Session(notes, null, settings(), at10(), () => 1);
+    expect(fronts(session)).toEqual(["D2", "D1", "N1"]);
+  });
+
   it("unbekannter Stapel ergibt eine leere Sitzung", () => {
     const session = new Session([note("A.md", "a", card("A1"))], "flashcards/gibtsnicht", settings(), at10());
     expect(session.current()).toBeNull();
