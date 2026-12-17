@@ -159,7 +159,25 @@ describe("parseNote: Stapel", () => {
   it("eine Datei ohne passenden Tag ergibt 0 Fragen", () => {
     expect(parse("---\ntags: [notiz]\n---\n\nFrage::Antwort\n").questions).toEqual([]);
     expect(parse("#flashcard\n\nFrage::Antwort\n").questions).toEqual([]);
-    expect(parse("Frage::Antwort #flashcards\n").questions).toHaveLength(1);
+  });
+
+  it("ein Tag nur in der Frage selbst genügt für ihren Stapel", () => {
+    const { questions } = parse("Frage::Antwort #flashcards\n");
+    expect(questions.map((q) => q.deckPaths)).toEqual([["flashcards"]]);
+  });
+
+  it("BOM am Dateianfang ändert weder Stapel noch Text", () => {
+    const text = "---\ntags: [flashcards, flashcards/fach/02]\n---\n\nFrage::Antwort\n";
+    const withBom = parse("\uFEFF" + text);
+    expect(withBom).toEqual(parse(text));
+    expect(withBom.questions[0]!.deckPaths).toEqual(["flashcards", "flashcards/fach/02"]);
+    expect(withBom.questions[0]!.originalText).toBe("Frage::Antwort");
+  });
+
+  it("Frontmatter braucht Zäune aus genau ---, für Tags und Parser gleich", () => {
+    const text = "--- \ntags: [flashcards]\n---\n\nFrage::Antwort\n";
+    expect(noteTags(text)).toEqual([]);
+    expect(parse(text).questions).toEqual([]);
   });
 
   it("flashcardTagsToIgnore schließt die Notiz aus", () => {
@@ -183,6 +201,20 @@ describe("parseNote: wie parse() im Plugin", () => {
   it("ein mehrzeiliger HTML-Kommentar überspringt den Rest der Datei", () => {
     const text = note("Vorher::1\n\n<!-- Kommentar\nüber zwei Zeilen -->\n\nNachher::2");
     expect(parse(text).questions.map((q) => q.originalText)).toEqual(["Vorher::1"]);
+  });
+
+  it("firstLine bleibt auf der Zeile eines übersprungenen <!-- -->-Kommentars stehen", () => {
+    // Zeilen: 0-2 Frontmatter, 3 leer, 4 Kommentar, 5 übersprungen, 6 Fragebeginn.
+    const { questions } = parse(note("<!-- c -->\nÜbersprungen\nFrage\n?\nAntwort"));
+    expect(questions.map((q) => [q.originalText, q.firstLine])).toEqual([["Frage\n?\nAntwort", 4]]);
+  });
+
+  it("firstLine einer Frage direkt nach einer einzeiligen Karte ist deren Zeile", () => {
+    const { questions } = parse(note("A::B\nFrage\n?\nAntwort"));
+    expect(questions.map((q) => [q.originalText, q.firstLine])).toEqual([
+      ["A::B", 4],
+      ["Frage\n?\nAntwort", 4],
+    ]);
   });
 
   it(":: im Inline-Code ist kein Trenner", () => {

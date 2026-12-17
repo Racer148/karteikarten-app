@@ -9,7 +9,7 @@
 
 import { ClozeCrafter } from "clozecraft";
 import type { SrSettings } from "./settings";
-import { inlineTags, noteTags, pluginFrontmatterTags, type TagWithLine } from "./tags";
+import { frontmatterLineCount, inlineTags, noteTags, pluginFrontmatterTags, stripBom, type TagWithLine } from "./tags";
 
 export type Schedule = { due: string; interval: number; ease: number }; // due YYYY-MM-DD
 export type Card = { index: number; front: string; back: string; schedule: Schedule | null };
@@ -21,7 +21,12 @@ export type Question = {
   cards: Card[];
   /** The SR comment the schedules come from, e.g. "<!--SR:!2026-12-20,3,250-->", or null. */
   srComment: string | null;
-  /** 0-based line of the question's first line in the note. */
+  /**
+   * The plugin's `firstLineNum` (0-based line in the note). Usually the line where
+   * `originalText` starts, but it can lie before it: parse() does not move it past a
+   * skipped `<!--` comment line, nor past a single-line card directly followed by the
+   * question (no blank line). Use it for ordering and deck lookup, not to locate the text.
+   */
   firstLine: number;
 };
 export type ParsedNote = { path: string; questions: Question[] };
@@ -57,20 +62,10 @@ function stringTrimStart(str: string): [string, string] {
   return [str.substring(0, str.length - trimmed.length), trimmed];
 }
 
+/** Plugin's splitNoteIntoFrontmatterAndContent, with the frontmatter rule shared with tags.ts. */
 function splitNoteIntoFrontmatterAndContent(str: string): [string, string] {
   const lines = splitTextIntoLineArray(str);
-  let lineIndex = 0;
-  let hasFrontmatter = false;
-  do {
-    if (lineIndex === 0 && lines[lineIndex] === "---") {
-      hasFrontmatter = true;
-    } else if (hasFrontmatter && lines[lineIndex] === "---") {
-      hasFrontmatter = false;
-      lineIndex++;
-    }
-    if (hasFrontmatter) lineIndex++;
-  } while (hasFrontmatter && lineIndex < lines.length);
-  if (hasFrontmatter) lineIndex = 0;
+  const lineIndex = frontmatterLineCount(lines);
   const frontmatter = lines.slice(0, lineIndex).join("\n");
   const emptyLines: string[] = Array.from({ length: lineIndex }, () => "");
   const content = emptyLines.concat(lines.slice(lineIndex)).join("\n");
@@ -400,7 +395,9 @@ function topicPathListOf(tags: TagWithLine[], lineNum: number): TopicPathList {
   return { list: tags.map((t) => topicPathFromTag(t.tag)), lineNum };
 }
 
-export function parseNote(path: string, text: string, s: SrSettings): ParsedNote {
+export function parseNote(path: string, noteText: string, s: SrSettings): ParsedNote {
+  // A leading BOM is dropped for everything (tags, frontmatter, question text), as Obsidian does.
+  const text = stripBom(noteText);
   // OsrAppCore.processFile: the note's deck from the tag cache, then the ignore list.
   const tags = noteTags(text);
   const folderTopicPath = topicPathOfFile(path, tags, s);

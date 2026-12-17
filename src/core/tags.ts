@@ -33,25 +33,32 @@ export type TagWithLine = { tag: string; line: number };
 /** The frontmatter as Obsidian reads it, or null if the note has none. */
 type Frontmatter = { keys: Map<string, YamlValue>; lineCount: number };
 
-function splitLines(text: string): string[] {
-  const withoutBom = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
-  return withoutBom.split(/\r\n|\r|\n/);
+/** The text without a leading byte order mark (Obsidian drops it before parsing). */
+export function stripBom(text: string): string {
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
 }
 
-const isFrontmatterFence = (line: string) => /^---\s*$/.test(line);
+function splitLines(text: string): string[] {
+  return stripBom(text).split(/\r\n|\r|\n/);
+}
+
+/**
+ * Number of lines of the frontmatter block including both fences, 0 if there is none.
+ * One rule for tags and parser, the plugin's (`splitNoteIntoFrontmatterAndContent`):
+ * the first line is exactly "---" and a later line is exactly "---". Obsidian opens the
+ * same way; it would also close on a line that merely starts with "---" (e.g. "----"),
+ * which we do not mirror.
+ */
+export function frontmatterLineCount(lines: string[]): number {
+  if (lines[0] !== "---") return 0;
+  const end = lines.indexOf("---", 1);
+  return end < 0 ? 0 : end + 1;
+}
 
 function readFrontmatter(lines: string[]): Frontmatter | null {
-  if (lines.length === 0 || !isFrontmatterFence(lines[0]!)) return null;
-  let end = -1;
-  for (let i = 1; i < lines.length; i++) {
-    if (isFrontmatterFence(lines[i]!)) {
-      end = i;
-      break;
-    }
-  }
-  if (end < 0) return null;
-  const keys = parseYamlTopLevel(lines.slice(1, end));
-  return { keys, lineCount: end + 1 };
+  const lineCount = frontmatterLineCount(lines);
+  if (lineCount === 0) return null;
+  return { keys: parseYamlTopLevel(lines.slice(1, lineCount - 1)), lineCount };
 }
 
 // --- Minimal YAML: top-level keys with scalar, flow list or block list values. ---
