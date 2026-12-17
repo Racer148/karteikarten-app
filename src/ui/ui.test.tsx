@@ -330,6 +330,11 @@ describe("Stapel", () => {
     expect(all.textContent).toContain("1 fällig · 2 neu");
   });
 
+  it("erinnern unten daran, vor dem Lernen am Mac zu pullen", async () => {
+    renderApp(storeWith());
+    expect(await screen.findByText("Vor dem Lernen am Mac in Obsidian Pull ausführen.")).toBeTruthy();
+  });
+
   it("rechnen die Warteschlange ein (noch nicht hochgeladene Bewertungen überleben einen Neustart)", async () => {
     const queue = [queuedReview("Fach/Karten.md", "Frage B::Antwort Frage B", { seenComment: "<!--SR:!2026-12-10,3,250-->" })];
     renderApp(storeWith({ queue }));

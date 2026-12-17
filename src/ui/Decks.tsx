@@ -126,6 +126,7 @@ export function Decks(props: {
 
         <footer class="fusszeile">
           {props.lastSync && <p class="gedaempft">Zuletzt abgeglichen {props.lastSync}</p>}
+          <p class="gedaempft">Vor dem Lernen am Mac in Obsidian Pull ausführen.</p>
           <button type="button" class="text-knopf" onClick={props.onSetup}>
             Zugang ändern
           </button>
