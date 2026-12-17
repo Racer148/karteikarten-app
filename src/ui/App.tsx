@@ -381,9 +381,12 @@ export function App({
       .then(() => prefetchImages())
       .catch(() => undefined);
     // Ratings that waited for a new key go up now (the setup just refreshed).
-    void store.queue().then((queue) => {
-      if (queue.length > 0) void request("upload");
-    });
+    void store
+      .queue()
+      .then((queue) => {
+        if (queue.length > 0) void request("upload");
+      })
+      .catch((e) => console.error("Karteikarten: Warteschlange nicht lesbar", e));
   }
 
   function exitReview(reason: "back" | "day") {
