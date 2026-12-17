@@ -30,6 +30,7 @@ export type SrSettings = {
   dataStore: string;
   cardCommentOnSameLine: boolean;
   useCalloutsForSchedulingComments: boolean;
+  showContextInCards: boolean;
   showIntervalInReviewButtons: boolean;
   flashcardAgainText: string;
   flashcardHardText: string;
@@ -54,6 +55,7 @@ const DEFAULT_SETTINGS: SrSettings = {
   multilineCardSeparator: "?",
   multilineReversedCardSeparator: "??",
   multilineCardEndMarker: "",
+  showContextInCards: true,
   showIntervalInReviewButtons: true,
   flashcardAgainText: "Again",
   flashcardEasyText: "Easy",

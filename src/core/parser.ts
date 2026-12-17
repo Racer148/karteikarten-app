@@ -12,7 +12,14 @@ import type { SrSettings } from "./settings";
 import { frontmatterLineCount, inlineTags, noteTags, pluginFrontmatterTags, stripBom, type TagWithLine } from "./tags";
 
 export type Schedule = { due: string; interval: number; ease: number }; // due YYYY-MM-DD
-export type Card = { index: number; front: string; back: string; schedule: Schedule | null };
+export type Card = {
+  index: number;
+  front: string;
+  back: string;
+  schedule: Schedule | null;
+  /** The question is a cloze (the plugin's CardType.Cloze): the review shows only the back. */
+  isCloze: boolean;
+};
 export type Question = {
   /** The question's text as the plugin keeps it (`QuestionText.original`), SR comment included. */
   originalText: string;
@@ -28,6 +35,12 @@ export type Question = {
    * question (no blank line). Use it for ordering and deck lookup, not to locate the text.
    */
   firstLine: number;
+  /**
+   * The headings above the question, outermost first (the plugin's `questionContext` from
+   * NoteFile.getQuestionContext), footnote references removed. Shown above the card as
+   * "<note name> > <heading> > …" when `showContextInCards` is on.
+   */
+  context: string[];
 };
 export type ParsedNote = { path: string; questions: Question[] };
 
@@ -316,6 +329,54 @@ function expandCards(cardType: CardType, questionText: string, s: SrSettings): F
   }
 }
 
+// --- Question context (main.js NoteFile.getQuestionContext) ---
+
+type Heading = { line: number; level: number; heading: string };
+
+/** ATX heading: 1–6 "#", then a space, tab or the line end (CommonMark, as Obsidian). */
+const ATX_HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$/;
+const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
+
+/**
+ * The note's headings like Obsidian's metadata cache (`headings`): ATX headings outside the
+ * frontmatter and outside fenced code, with the heading text trimmed and an optional closing
+ * "#" sequence removed. Line numbers count from the first line of the note.
+ * App: setext headings and headings inside blockquotes/callouts are not counted.
+ */
+function noteHeadings(text: string): Heading[] {
+  const lines = splitTextIntoLineArray(text);
+  const result: Heading[] = [];
+  let fence: string | null = null;
+  for (let i = frontmatterLineCount(lines); i < lines.length; i++) {
+    const line = lines[i]!;
+    const marker = FENCE_OPEN.exec(line)?.[1];
+    if (fence) {
+      if (marker && marker[0] === fence[0] && marker.length >= fence.length && line.trim() === marker) fence = null;
+      continue;
+    }
+    if (marker) {
+      fence = marker;
+      continue;
+    }
+    const match = ATX_HEADING.exec(line);
+    if (!match) continue;
+    const heading = (match[2] ?? "").replace(/(^|[ \t])#+$/, "").trim();
+    result.push({ line: i, level: match[1]!.length, heading });
+  }
+  return result;
+}
+
+/** getQuestionContext(cardLine): the open headings at the question's first line. */
+function questionContext(headings: Heading[], cardLine: number): string[] {
+  const stack: Heading[] = [];
+  for (const heading of headings) {
+    if (heading.line > cardLine) break;
+    while (stack.length > 0 && stack[stack.length - 1]!.level >= heading.level) stack.pop();
+    stack.push(heading);
+  }
+  return stack.map((h) => h.heading.replace(/\[\^\d+\]/gm, "").trim());
+}
+
 // --- Schedules (main.js NotesDataStore.createSchedule, CommentParser) ---
 
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
@@ -411,7 +472,14 @@ export function parseNote(path: string, noteText: string, s: SrSettings): Parsed
     const questionText = createQuestionText(info.text, s);
     const frontBacks = expandCards(info.cardType, questionText.actualQuestion, s);
     const schedules = createSchedule(questionText.original).slice(0, frontBacks.length);
-    const cards = frontBacks.map(({ front, back }, index) => ({ index, front, back, schedule: schedules[index] ?? null }));
+    const isCloze = info.cardType === CardType.Cloze;
+    const cards = frontBacks.map(({ front, back }, index) => ({
+      index,
+      front,
+      back,
+      schedule: schedules[index] ?? null,
+      isCloze,
+    }));
     return { info, text: questionText, cards };
   });
 
@@ -446,6 +514,7 @@ export function parseNote(path: string, noteText: string, s: SrSettings): Parsed
   }
   if (group.length > 0) contentTopicPathInfo.push(topicPathListOf(group, group[0]!.line));
 
+  const headings = noteHeadings(text);
   const result: Question[] = [];
   for (const q of questions) {
     // determineQuestionTopicPathList
@@ -476,6 +545,7 @@ export function parseNote(path: string, noteText: string, s: SrSettings): Parsed
       cards: q.cards,
       srComment: q.text.original.match(/<!--SR:.+?-->/)?.[0] ?? null,
       firstLine: q.info.firstLineNum,
+      context: questionContext(headings, q.info.firstLineNum),
     });
   }
   return { path, questions: result };

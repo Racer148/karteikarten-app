@@ -16,7 +16,7 @@ describe("parseNote: Kartenarten", () => {
     const { questions } = parse(note("Hauptstadt von Atlantis::Poseidonia"));
     expect(questions).toHaveLength(1);
     expect(questions[0]!.cards).toEqual([
-      { index: 0, front: "Hauptstadt von Atlantis", back: "Poseidonia", schedule: null },
+      { index: 0, front: "Hauptstadt von Atlantis", back: "Poseidonia", schedule: null, isCloze: false },
     ]);
     expect(questions[0]!.originalText).toBe("Hauptstadt von Atlantis::Poseidonia");
     expect(questions[0]!.deckPaths).toEqual(["flashcards"]);
@@ -100,7 +100,7 @@ describe("parseNote: Lernstand", () => {
   it("liest den SR-Kommentar mehrzeiliger Karten und am Zeilenende", () => {
     const { questions } = parse(note("Frage\n?\nAntwort <!--SR:!2026-01-02,10,270-->"));
     expect(questions[0]!.cards).toEqual([
-      { index: 0, front: "Frage", back: "Antwort", schedule: { due: "2026-01-02", interval: 10, ease: 270 } },
+      { index: 0, front: "Frage", back: "Antwort", schedule: { due: "2026-01-02", interval: 10, ease: 270 }, isCloze: false },
     ]);
   });
 
@@ -309,5 +309,63 @@ describe.skipIf(!existsSync(referenceFile) || !existsSync(dataJsonFile))("parseN
     const ours = sums(parsed);
     expect(ours).toEqual(sums(reference.files));
     expect([...ours.values()].sort((a, b) => a - b)).toEqual([84, 319]);
+  });
+});
+
+describe("parseNote: Kartenart", () => {
+  it("isCloze nur bei Lückentext-Karten", () => {
+    const { questions } = parse(note("A::B\n\nC:::D\n\nE\n?\nF\n\nDie ==Hauptstadt== ist ==Paris=="));
+    expect(questions.map((q) => q.cards.map((c) => c.isCloze))).toEqual([[false], [false, false], [false], [true, true]]);
+  });
+});
+
+describe("parseNote: Kontext (Überschriften über der Frage, wie getQuestionContext)", () => {
+  const ctx = (body: string) => parse(note(body)).questions.map((q) => q.context);
+
+  it("liefert den Überschriftenpfad über jeder Frage", () => {
+    const body = [
+      "# Kapitel 1",
+      "A::1",
+      "## Abschnitt 1.1",
+      "B::2",
+      "### Teil a",
+      "C::3",
+      "## Abschnitt 1.2",
+      "D::4",
+      "# Kapitel 2",
+      "E::5",
+    ].join("\n\n");
+    expect(ctx(body)).toEqual([
+      ["Kapitel 1"],
+      ["Kapitel 1", "Abschnitt 1.1"],
+      ["Kapitel 1", "Abschnitt 1.1", "Teil a"],
+      ["Kapitel 1", "Abschnitt 1.2"],
+      ["Kapitel 2"],
+    ]);
+  });
+
+  it("ohne Überschrift davor ist der Kontext leer", () => {
+    expect(ctx("A::1\n\n# Später\n\nB::2")).toEqual([[], ["Später"]]);
+  });
+
+  it("ein tieferer Sprung und ein höheres Level danach", () => {
+    expect(ctx("## Zwei\n\n#### Vier\n\nA::1\n\n### Drei\n\nB::2")).toEqual([
+      ["Zwei", "Vier"],
+      ["Zwei", "Drei"],
+    ]);
+  });
+
+  it("Fußnoten entfernt, Text getrimmt, schließende # entfernt", () => {
+    expect(ctx("#   Titel[^1] mit Fußnote[^12]  ##\n\nA::1")).toEqual([["Titel mit Fußnote"]]);
+  });
+
+  it("keine Überschriften in Codeblöcken, im Frontmatter oder ohne Leerzeichen nach #", () => {
+    const text = "---\ntags: [flashcards]\n# kein: Kontext\n---\n\n```\n# Code\n```\n\n#tag\n\n####### sieben\n\nA::1\n";
+    expect(parse(text).questions.map((q) => q.context)).toEqual([[]]);
+  });
+
+  it("zählt Zeilen inklusive Frontmatter (firstLineNum)", () => {
+    const text = "---\ntags: [flashcards]\n---\n# Oben\n\nA::1\n";
+    expect(parse(text).questions.map((q) => q.context)).toEqual([["Oben"]]);
   });
 });

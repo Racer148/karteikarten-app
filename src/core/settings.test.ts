@@ -44,6 +44,7 @@ const PLUGIN_DEFAULTS = {
   dataStore: "NOTES",
   cardCommentOnSameLine: false,
   useCalloutsForSchedulingComments: false,
+  showContextInCards: true,
   showIntervalInReviewButtons: true,
   flashcardAgainText: "Again",
   flashcardHardText: "Hard",
@@ -54,6 +55,10 @@ const PLUGIN_DEFAULTS = {
 const withSettings = (settings: Record<string, unknown>) => JSON.stringify({ settings });
 
 describe("parseSettings mit synthetischen Daten", () => {
+  it("liest showContextInCards", () => {
+    expect(parseSettings(withSettings({ showContextInCards: false })).settings.showContextInCards).toBe(false);
+  });
+
   it("liefert ohne gespeicherte Einstellungen genau die Plugin-Vorgaben", () => {
     const { settings, problems } = parseSettings(JSON.stringify({ buryDate: "2026-01-01" }));
     expect(settings).toEqual(PLUGIN_DEFAULTS);
