@@ -1,0 +1,120 @@
+/*
+ * Card content (output of renderMarkdown) inside an element with class "karte".
+ * Mobile first; light and dark via prefers-color-scheme. Page layout is the UI's job.
+ */
+
+.karte {
+  --karte-text: #1f1f1f;
+  --karte-muted: #6b6b6b;
+  --karte-border: #dcdcdc;
+  --karte-code-bg: #f2f2f2;
+  --karte-link: #6b4fd8;
+  --karte-mark: rgba(255, 208, 0, 0.4);
+  --karte-cloze: #1a73c9;
+  --karte-cloze-bg: rgba(33, 150, 243, 0.14);
+  --karte-callout-bg-alpha: 0.1;
+
+  color: var(--karte-text);
+  font-size: 1.0625rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+@media (prefers-color-scheme: dark) {
+  .karte {
+    --karte-text: #dadada;
+    --karte-muted: #9a9a9a;
+    --karte-border: #3a3a3a;
+    --karte-code-bg: #262626;
+    --karte-link: #a68af9;
+    --karte-mark: rgba(255, 208, 0, 0.3);
+    --karte-cloze: #64b5f6;
+    --karte-cloze-bg: rgba(100, 181, 246, 0.18);
+    --karte-callout-bg-alpha: 0.14;
+  }
+}
+
+.karte > :first-child { margin-top: 0; }
+.karte > :last-child { margin-bottom: 0; }
+.karte p, .karte ul, .karte ol, .karte pre, .karte table, .karte blockquote { margin: 0.5em 0; }
+.karte ul, .karte ol { padding-left: 1.4em; }
+.karte li > ul, .karte li > ol { margin: 0.15em 0; }
+.karte h1, .karte h2, .karte h3, .karte h4, .karte h5, .karte h6 { margin: 0.8em 0 0.4em; line-height: 1.25; }
+.karte h1 { font-size: 1.4em; }
+.karte h2 { font-size: 1.25em; }
+.karte h3 { font-size: 1.12em; }
+.karte h4, .karte h5, .karte h6 { font-size: 1em; }
+.karte hr { border: 0; border-top: 1px solid var(--karte-border); margin: 1em 0; }
+
+.karte a { color: var(--karte-link); }
+.karte a:not([href]) { color: inherit; text-decoration: none; }
+/* Wikilinks are text only: tinted, not underlined, so nobody expects a tap to work. */
+.karte .wikilink { color: var(--karte-link); }
+.karte .embed { color: var(--karte-muted); font-style: italic; }
+
+.karte mark { background: var(--karte-mark); color: inherit; border-radius: 2px; padding: 0 0.1em; }
+
+.karte .cloze {
+  color: var(--karte-cloze);
+  background: var(--karte-cloze-bg);
+  font-weight: 600;
+  border-radius: 3px;
+  padding: 0 0.2em;
+}
+.karte .cloze-hidden { color: var(--karte-muted); background: none; font-weight: normal; }
+
+.karte code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.9em;
+  background: var(--karte-code-bg);
+  border-radius: 3px;
+  padding: 0.1em 0.25em;
+}
+.karte pre { background: var(--karte-code-bg); border-radius: 6px; padding: 0.6em 0.75em; overflow-x: auto; }
+.karte pre code { background: none; padding: 0; overflow-wrap: normal; }
+
+.karte blockquote { border-left: 3px solid var(--karte-border); padding-left: 0.75em; color: var(--karte-muted); margin-left: 0; margin-right: 0; }
+
+/* Wide tables scroll sideways instead of stretching the page. */
+.karte table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; }
+.karte th, .karte td { border: 1px solid var(--karte-border); padding: 0.3em 0.55em; }
+.karte th { background: var(--karte-code-bg); }
+
+.karte img { max-width: 100%; }
+.karte img:not([height]) { height: auto; }
+.karte img[height] { object-fit: contain; }
+.karte .bild-extern, .karte .bild-fehlt {
+  display: inline-block;
+  font-size: 0.85em;
+  color: var(--karte-muted);
+  border: 1px dashed var(--karte-border);
+  border-radius: 4px;
+  padding: 0.15em 0.45em;
+}
+
+/* Formulas: wide display math scrolls; long inline math may wrap at operators. */
+.karte .katex-display { overflow-x: auto; overflow-y: hidden; padding: 0.1em 0; margin: 0.6em 0; }
+.karte .katex { overflow-wrap: normal; }
+
+/* Callouts, colours after Obsidian's defaults (RGB triples). Unknown types look like note. */
+.karte .callout {
+  --callout-rgb: 8, 109, 221;
+  background: rgba(var(--callout-rgb), var(--karte-callout-bg-alpha));
+  border-left: 3px solid rgb(var(--callout-rgb));
+  border-radius: 4px;
+  padding: 0.5em 0.75em;
+  margin: 0.6em 0;
+}
+.karte .callout-abstract, .karte .callout-tip { --callout-rgb: 0, 191, 188; }
+.karte .callout-info, .karte .callout-todo { --callout-rgb: 8, 109, 221; }
+.karte .callout-success { --callout-rgb: 8, 185, 78; }
+.karte .callout-question, .karte .callout-warning { --callout-rgb: 236, 117, 0; }
+.karte .callout-failure, .karte .callout-danger, .karte .callout-bug { --callout-rgb: 233, 49, 71; }
+.karte .callout-example { --callout-rgb: 120, 82, 238; }
+.karte .callout-quote { --callout-rgb: 158, 158, 158; }
+
+.karte .callout-title { color: rgb(var(--callout-rgb)); font-weight: 600; }
+.karte summary.callout-title { cursor: pointer; min-height: 1.5em; }
+.karte .callout-content > :first-child { margin-top: 0.35em; }
+.karte .callout-content > :last-child { margin-bottom: 0; }
+.karte .callout-content:empty { display: none; }

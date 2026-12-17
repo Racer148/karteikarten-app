@@ -12,16 +12,27 @@
     "capture-reference": "node scripts/capture-reference.mjs"
   },
   "dependencies": {
+    "@vscode/markdown-it-katex": "^1.1.2",
     "clozecraft": "0.4.0",
+    "dompurify": "^3.5.1",
     "idb": "^8.0.4",
+    "katex": "^0.19.1",
+    "markdown-it": "^15.1.0",
     "preact": "^11.3.0"
   },
   "devDependencies": {
     "@preact/preset-vite": "^2.10.6",
+    "@types/markdown-it": "^14.2.0",
     "@types/node": "^26.6.12",
     "fake-indexeddb": "^6.2.9",
+    "jsdom": "^31.3.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.4",
     "vitest": "^5.1.2"
+  },
+  "overrides": {
+    "@vscode/markdown-it-katex": {
+      "katex": "$katex"
+    }
   }
 }
