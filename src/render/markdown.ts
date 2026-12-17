@@ -147,7 +147,11 @@ const md = new MarkdownIt({
 });
 // The plugin brings KaTeX itself (its CommonJS build); importing "katex" here as well would
 // bundle a second copy.
-md.use(markdownItKatex, { throwOnError: false });
+// The package is CommonJS (`exports.default`). The build and Vitest hand over the function;
+// Vite's dev pre-bundling hands over the module object, so take its `default` if there is one.
+const katexPlugin =
+  (markdownItKatex as unknown as { default?: typeof markdownItKatex }).default ?? markdownItKatex;
+md.use(katexPlugin, { throwOnError: false });
 md.inline.ruler.after("escape", "math_after_html", mathAfterHtmlRule);
 md.use(calloutPlugin);
 md.use(wikilinkPlugin);

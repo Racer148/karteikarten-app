@@ -22,6 +22,7 @@
   },
   "devDependencies": {
     "@preact/preset-vite": "^2.10.6",
+    "@testing-library/preact": "^3.2.6",
     "@types/markdown-it": "^14.2.0",
     "@types/node": "^26.6.12",
     "fake-indexeddb": "^6.2.9",
