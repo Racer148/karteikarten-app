@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 // Rasterises public/icons/icon.svg into the PNG icons of the app (macOS: uses `sips`).
 // Run after changing the SVG: node scripts/make-icons.mjs. The PNGs are committed.
 import { execFileSync } from "node:child_process";
@@ -5,7 +6,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const dir = new URL("../public/icons/", import.meta.url).pathname;
+const dir = fileURLToPath(new URL("../public/icons/", import.meta.url));
 const svg = readFileSync(join(dir, "icon.svg"), "utf8");
 if (!svg.includes('<g id="motiv">')) throw new Error('icon.svg needs <g id="motiv">');
 

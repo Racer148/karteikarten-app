@@ -18,13 +18,14 @@ function csp(): Plugin {
   };
 }
 
-// Light and dark background from src/ui/app.css (--hintergrund).
+// Light background from src/ui/app.css (--hintergrund); the dark one is set in index.html.
 const HELL = "#f2f2f7";
 
 export default defineConfig(({ mode }) => {
   // GitHub Pages serves the app under a sub-path; VITE_BASE overrides it (env or .env file).
   const env = { ...loadEnv(mode, process.cwd(), "VITE_"), ...process.env };
   let base = env.VITE_BASE || "/karteikarten-app/";
+  if (!base.startsWith("/")) base = "/" + base;
   if (!base.endsWith("/")) base += "/";
 
   return {
@@ -34,7 +35,8 @@ export default defineConfig(({ mode }) => {
       csp(),
       VitePWA({
         registerType: "autoUpdate",
-        // registerSW.js as an external file: the CSP forbids inline scripts.
+        // registerSW.js as an external file: the CSP forbids inline scripts. With "script" the
+        // plugin does not set skipWaiting/clientsClaim itself, so workbox sets them below.
         injectRegister: "script",
         // The icons are already in globPatterns below; the plugin would list them twice.
         includeManifestIcons: false,
@@ -62,11 +64,18 @@ export default defineConfig(({ mode }) => {
           // No runtimeCaching: GitHub API responses must never land in the service worker
           // cache; the app keeps its data in IndexedDB.
           sourcemap: false,
+          // autoUpdate: a new deploy takes over at once instead of waiting until every app
+          // window is closed. No automatic reload: the app is one chunk, and a reload would
+          // interrupt a review session.
+          skipWaiting: true,
+          clientsClaim: true,
         },
       }),
     ],
     build: {
       sourcemap: false,
+      // One chunk, no preloads: the polyfill would fetch() from 'self', which connect-src omits.
+      modulePreload: { polyfill: false },
       // Fonts always as files: the CSP allows fonts only from 'self', not as data: URLs
       // (Vite would inline small KaTeX fonts otherwise).
       assetsInlineLimit: (file: string) => (/\.(woff2?|ttf|otf)$/i.test(file) ? false : undefined),

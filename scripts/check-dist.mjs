@@ -76,6 +76,8 @@ const rules = [
 const masks = [
   ...privateStrings.map((s) => new RegExp(escapeRegExp(s), "gi")),
   /(?<=github_pat_|ghp_|gho_)[A-Za-z0-9_]+|(?:github_pat_|ghp_|gho_)(?=[A-Za-z0-9_])/g,
+  // The user name after /Users/ (would land in public CI logs, where forbidden.json is missing).
+  /(?<=\/Users\/)[^/\s"'`]+/g,
 ];
 
 function excerpt(content, index, length) {
@@ -102,6 +104,7 @@ function excerpt(content, index, length) {
 
 const problems = [];
 const files = listFiles(dist);
+if (files.length === 0) fail("dist/ ist leer.");
 
 for (const file of files) {
   const name = relative(dist, file);
@@ -131,9 +134,10 @@ for (const file of files) {
     const host = (/^[a-z0-9.-]*/i.exec(rest)?.[0] ?? "").toLowerCase();
     // "https://" + host or `https://${host}`: no concrete host.
     if (host === "") continue;
-    const userinfo = rest[host.length] === "@";
-    if (!userinfo && scheme === "https" && host === "api.github.com") continue;
-    if (!userinfo && scheme === "http" && host === "www.w3.org" && rest.startsWith("www.w3.org/")) continue;
+    // Allowed hosts only without userinfo or port (no ":" or "@" right after the host).
+    const exact = !/[:@]/.test(rest[host.length] ?? "");
+    if (exact && scheme === "https" && host === "api.github.com") continue;
+    if (exact && scheme === "http" && host === "www.w3.org" && rest.startsWith("www.w3.org/")) continue;
     if (/^workbox-[\w-]+\.js$/.test(name) && content.startsWith(WORKBOX_WARNING, match.index) &&
       !/[\w/.-]/.test(content[match.index + WORKBOX_WARNING.length] ?? "")) continue;
     problems.push(`${shown}: URL mit fremdem Host … "${excerpt(content, match.index, match[0].length)}"`);
