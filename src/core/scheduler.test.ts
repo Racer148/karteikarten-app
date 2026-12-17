@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { today, type Clock } from "./clock";
 import type { Schedule } from "./parser";
-import { buttonLabels, DueHistogram, formatSchedule, nextSchedule, Response } from "./scheduler";
+import { buttonLabels, DueHistogram, formatSchedule, nextSchedule, Response, spokenButtonLabels } from "./scheduler";
 import { parseSettings, type SrSettings } from "./settings";
 
 // Scheduling settings as in the plugin's data.json (they equal the plugin defaults).
@@ -200,6 +200,26 @@ describe("buttonLabels (textInterval, isMobile, deutsch)", () => {
       [Response.Easy]: "1.5m",
     });
     expect(buttonLabels({ due: TODAY, interval: 300, ease: 250 }, TODAY, settingsWith(), empty())[Response.Good]).toBe("2.1j");
+  });
+});
+
+describe("spokenButtonLabels (App: Intervalle in Worten)", () => {
+  it("unterscheidet Minute und Monat, Einzahl und Mehrzahl", () => {
+    expect(spokenButtonLabels(null, TODAY, settingsWith(), empty())).toEqual({
+      [Response.Again]: "1 Minute",
+      [Response.Hard]: "1 Tag",
+      [Response.Good]: "3 Tage",
+      [Response.Easy]: "4 Tage",
+    });
+    expect(spokenButtonLabels(early, TODAY, settingsWith(), empty())).toEqual({
+      [Response.Again]: "1 Minute",
+      [Response.Hard]: "5 Tage",
+      [Response.Good]: "1 Monat",
+      [Response.Easy]: "1,5 Monate",
+    });
+    expect(spokenButtonLabels({ due: TODAY, interval: 300, ease: 250 }, TODAY, settingsWith(), empty())[Response.Good]).toBe(
+      "2,1 Jahre",
+    );
   });
 });
 

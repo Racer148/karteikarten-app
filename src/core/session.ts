@@ -9,7 +9,7 @@
 
 import { daysBetween, today, type Clock } from "./clock";
 import { parseNote, type Card, type ParsedNote, type Question, type Schedule } from "./parser";
-import { buttonLabels, DueHistogram, nextSchedule, Response as Rating } from "./scheduler";
+import { buttonLabels, DueHistogram, nextSchedule, Response as Rating, spokenButtonLabels } from "./scheduler";
 import type { SrSettings } from "./settings";
 import { applyReviews, commentAfterReview, reviewQuestionText, type PendingReview } from "./writer";
 
@@ -364,6 +364,13 @@ export class Session {
     const ref = this.requireCurrent();
     const day = this.today();
     return buttonLabels(ref.card.schedule, day, this.s, this.currentHistogram(day));
+  }
+
+  /** The same intervals in words ("3 Tage"), for screen readers. */
+  spokenLabels(): Record<Rating, string> {
+    const ref = this.requireCurrent();
+    const day = this.today();
+    return spokenButtonLabels(ref.card.schedule, day, this.s, this.currentHistogram(day));
   }
 
   /**

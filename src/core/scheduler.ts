@@ -180,6 +180,37 @@ function formatScheduleInterval(schedule: Schedule): string {
   return "1m";
 }
 
+/**
+ * App: the same interval in words for screen readers ("3 Tage", "1,5 Monate", "1 Minute"),
+ * since "1m" alone can mean a minute or a month.
+ */
+function spokenScheduleInterval(schedule: Schedule): string {
+  const unit = (n: number, one: string, many: string) => `${String(n).replace(".", ",")} ${n === 1 ? one : many}`;
+  if (schedule.interval < 1) return "1 Minute";
+  const interval = schedule.interval;
+  const m = Math.round(interval / 3.04375) / 10;
+  const y = Math.round(interval / 36.525) / 10;
+  if (m < 1) return unit(interval, "Tag", "Tage");
+  if (y < 1) return unit(m, "Monat", "Monate");
+  return unit(y, "Jahr", "Jahre");
+}
+
+function perResponse(
+  prev: Schedule | null,
+  today: string,
+  s: SrSettings,
+  h: DueHistogram,
+  format: (schedule: Schedule) => string,
+): Record<Response, string> {
+  const label = (r: Response) => format(nextSchedule(prev, r, today, s, h));
+  return {
+    [Response.Easy]: label(Response.Easy),
+    [Response.Good]: label(Response.Good),
+    [Response.Hard]: label(Response.Hard),
+    [Response.Again]: label(Response.Again),
+  };
+}
+
 /** The interval shown under each rating button, as in the plugin on mobile. */
 export function buttonLabels(
   prev: Schedule | null,
@@ -187,13 +218,17 @@ export function buttonLabels(
   s: SrSettings,
   h: DueHistogram,
 ): Record<Response, string> {
-  const label = (r: Response) => formatScheduleInterval(nextSchedule(prev, r, today, s, h));
-  return {
-    [Response.Easy]: label(Response.Easy),
-    [Response.Good]: label(Response.Good),
-    [Response.Hard]: label(Response.Hard),
-    [Response.Again]: label(Response.Again),
-  };
+  return perResponse(prev, today, s, h, formatScheduleInterval);
+}
+
+/** `buttonLabels` in words, for the buttons' accessible names. */
+export function spokenButtonLabels(
+  prev: Schedule | null,
+  today: string,
+  s: SrSettings,
+  h: DueHistogram,
+): Record<Response, string> {
+  return perResponse(prev, today, s, h, spokenScheduleInterval);
 }
 
 /** One schedule as in the SR comment (formatScheduleAsSRHtmlComment): "!YYYY-MM-DD,interval,ease". */
