@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { PendingReview } from "../core/writer";
 import { GitHubError, type GitHub, type RepoRef, type TreeEntry } from "./github";
-import { SETTINGS_PATH, SyncEngine, isExcludedPath } from "./engine";
+import { SETTINGS_PATH, SyncEngine, gitBlobSha, isExcludedPath } from "./engine";
 import { openStore, type Store } from "./store";
 
 // --- In-memory GitHub -------------------------------------------------------------------
@@ -797,9 +797,58 @@ describe("sync", () => {
     const report = await engine.sync();
     expect(report.error).toBeUndefined();
     expect(report.uploaded).toBe(3);
-    expect(report.downloadedFiles).toBe(2);
+    // The upload stored the committed texts already: the refresh has nothing to load.
+    expect(report.downloadedFiles).toBe(0);
     const files = await store.files();
     expect(files.find((f) => f.path === PHYSIK)?.text).toBe(physikAfter);
     expect((await store.meta()).headSha).toBe(gh.ref);
+  });
+});
+
+describe("upload stores what it committed", () => {
+  it("gitBlobSha is git's blob SHA", async () => {
+    // `printf 'hello\n' | git hash-object --stdin`
+    expect(await gitBlobSha("hello\n")).toBe("ce013625030ba8dba906f756967f9e9ca394464a");
+    expect(await gitBlobSha(physikAfter)).toBe(blobSha(physikAfter));
+    expect(await gitBlobSha("\uFEFFÄ\r\n")).toBe(blobSha("\uFEFFÄ\r\n"));
+  });
+
+  it("after upload the store holds the committed texts with the repo's blob SHAs; headSha stays", async () => {
+    const { gh, engine } = await refreshed();
+    const headBefore = (await store.meta()).headSha;
+    await enqueueAll(r1(), r2(), r3());
+    const report = await engine.upload();
+    expect(report.error).toBeUndefined();
+
+    const tree = new Map((await gh.tree(REPO, gh.head.treeSha)).map((e) => [e.path, e.sha]));
+    const files = new Map((await store.files()).map((f) => [f.path, f]));
+    expect(files.get(PHYSIK)?.text).toBe(physikAfter);
+    expect(files.get(PHYSIK)?.sha).toBe(tree.get(PHYSIK));
+    expect(files.get(CHEMIE)?.text).toBe(chemieAfter);
+    expect(files.get(CHEMIE)?.sha).toBe(tree.get(CHEMIE));
+    // The next refresh must still run: the store does not claim the new head.
+    expect((await store.meta()).headSha).toBe(headBefore);
+  });
+
+  it("a following refresh requests no text for the committed paths", async () => {
+    const { gh, engine } = await refreshed();
+    await enqueueAll(r1(), r2(), r3());
+    await engine.upload();
+    gh.calls.texts = [];
+    const report = await engine.refresh();
+    expect(report.error).toBeUndefined();
+    expect(report.downloadedFiles).toBe(0);
+    expect(gh.allTextPaths()).not.toContain(PHYSIK);
+    expect(gh.allTextPaths()).not.toContain(CHEMIE);
+    expect((await store.meta()).headSha).toBe(gh.ref);
+  });
+
+  it("a failed commit stores nothing", async () => {
+    const { gh, engine } = await refreshed();
+    const before = await store.files();
+    gh.commitError = new GitHubError("401", 401, "auth");
+    await enqueueAll(r1());
+    await engine.upload();
+    expect(await store.files()).toEqual(before);
   });
 });

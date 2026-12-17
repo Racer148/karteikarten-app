@@ -45,6 +45,19 @@ export type SyncReport = {
   writeBlocked?: string[];
 };
 
+const utf8 = new TextEncoder();
+
+/** Git's blob SHA of a text: SHA-1 of "blob <byte length>\0" and its UTF-8 bytes. */
+export async function gitBlobSha(text: string): Promise<string> {
+  const body = utf8.encode(text);
+  const header = utf8.encode(`blob ${body.length}\0`);
+  const bytes = new Uint8Array(header.length + body.length);
+  bytes.set(header);
+  bytes.set(body, header.length);
+  const digest = await crypto.subtle.digest("SHA-1", bytes);
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 /** Paths where the app never looks for cards and never writes (global constraints). */
 export function isExcludedPath(path: string): boolean {
   return (
@@ -350,6 +363,13 @@ export class SyncEngine {
         files,
         `Karteikarten (iPhone): ${committed} Wiederholungen`,
       );
+      // The branch now holds these texts: store them with their blob SHAs, so the notes are
+      // current without a refresh and the next refresh does not load them again. headSha
+      // stays, so that refresh still runs (other files may have changed).
+      const stored = await Promise.all(
+        [...files].map(async ([path, text]) => ({ path, sha: await gitBlobSha(text), text })),
+      );
+      await store.putFiles(stored);
     }
     await store.removeFromQueue([...applied, ...dropped.keys()]);
     if (files.size > 0) await store.setMeta({ inflight: undefined });
