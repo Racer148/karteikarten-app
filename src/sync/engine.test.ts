@@ -688,6 +688,9 @@ describe("upload", () => {
 
     const report = await engine.upload();
     expect(report.error).toBeInstanceOf(GitHubError);
+    // The message and the error name the file, so the app can show it.
+    expect(report.error?.message).toContain(PHYSIK);
+    expect(report.error?.path).toBe(PHYSIK);
     expect(report.dropped).toEqual([]);
     expect(gh.calls.commitFiles).toHaveLength(0);
     expect(await queueIds()).toEqual(["r1", "r3"]);

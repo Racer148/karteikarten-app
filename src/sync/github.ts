@@ -15,13 +15,16 @@ export type GitHubErrorKind = "auth" | "not-found" | "conflict" | "rate-limit" |
 export class GitHubError extends Error {
   readonly status: number;
   readonly kind: GitHubErrorKind;
+  /** The vault file the error is about, if it concerns one file (shown to the user). */
+  readonly path?: string;
 
   /** `status` is the HTTP status, 0 when no response arrived. */
-  constructor(message: string, status: number, kind: GitHubErrorKind) {
+  constructor(message: string, status: number, kind: GitHubErrorKind, path?: string) {
     super(message);
     this.name = "GitHubError";
     this.status = status;
     this.kind = kind;
+    if (path !== undefined) this.path = path;
   }
 }
 

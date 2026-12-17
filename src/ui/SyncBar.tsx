@@ -34,6 +34,10 @@ export function syncStatus(s: SyncState): { text: string; tone: "ok" | "pending"
   if (!s.online || error?.kind === "network") return { text: `offline${queued}`, tone: "warn" };
   if (error?.kind === "rate-limit") return { text: `GitHub-Limit erreicht, später erneut${queued}`, tone: "warn" };
   if (error?.kind === "conflict") return { text: `Vault gerade geändert, tippen für neuen Versuch${queued}`, tone: "warn" };
+  if (error?.path) {
+    const name = error.path.slice(error.path.lastIndexOf("/") + 1);
+    return { text: `Sync fehlgeschlagen: ${name} nicht lesbar, tippen für neuen Versuch${queued}`, tone: "warn" };
+  }
   if (error) return { text: `Sync fehlgeschlagen, tippen für neuen Versuch${queued}`, tone: "warn" };
   if (s.pending > 0) return { text: pendingText(s.pending), tone: "pending" };
   return { text: "✓ alles hochgeladen", tone: "ok" };

@@ -508,6 +508,15 @@ describe("Synchronisieren", () => {
     await waitFor(() => expect(fake.engine.sync).toHaveBeenCalledTimes(2));
   });
 
+  it("ein Fehler zu einer Datei nennt in der Statuszeile ihren Namen", async () => {
+    const error = new GitHubError("Fach/Karten.md: im Repo vorhanden, aber ohne lesbaren Text", 0, "other", "Fach/Karten.md");
+    fake.engine.sync.mockResolvedValue(ok({ error }));
+    renderApp(storeWith());
+    expect(
+      await screen.findByText("Sync fehlgeschlagen: Karten.md nicht lesbar, tippen für neuen Versuch"),
+    ).toBeTruthy();
+  });
+
   it("auth: „Schlüssel ungültig, neu eintragen“ öffnet die Einrichtung mit dem Repo, die Warteschlange bleibt", async () => {
     fake.engine.sync.mockResolvedValue(ok({ error: new GitHubError("401", 401, "auth") }));
     const queue = [queuedReview("Fach/Karten.md", "Frage B::Antwort Frage B")];

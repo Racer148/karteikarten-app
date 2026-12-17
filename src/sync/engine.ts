@@ -66,7 +66,7 @@ const missingConfig = () => new GitHubError("Kein Zugang zum Vault-Repo eingeric
 
 /** A file in the tree that texts() did not return: never read as a deletion. */
 const missingText = (path: string) =>
-  new GitHubError(`${path}: im Repo vorhanden, aber ohne lesbaren Text`, 0, "other");
+  new GitHubError(`${path}: im Repo vorhanden, aber ohne lesbaren Text`, 0, "other", path);
 
 /** The first line of the question, shortened for display. */
 function questionPreview(questionText: string): string {
