@@ -18,8 +18,9 @@ import type { InflightReview, Store, StoredFile } from "./store";
 /** The Spaced Repetition plugin's settings: the only file below `.obsidian/` the app reads. */
 export const SETTINGS_PATH = ".obsidian/plugins/obsidian-spaced-repetition/data.json";
 
-const EXCLUDED_PREFIXES = ["Material/", "_System/Exporte/", ".trash/", ".obsidian/"];
-const EXCLUDED_SEGMENT = "Abschriften";
+const EXCLUDED_PREFIXES = ["_System/Exporte/", ".trash/", ".obsidian/"];
+/** Folders excluded wherever they are: `<Bereich>/<Fach>/Material/`, `.../Abschriften/`. */
+const EXCLUDED_SEGMENTS = ["Material", "Abschriften"];
 const EXCLUDED_SUFFIX = ".excalidraw.md";
 /** Paths per texts() call during refresh; each call's results are stored before the next one. */
 const REFRESH_CHUNK = 50;
@@ -48,7 +49,7 @@ export type SyncReport = {
 export function isExcludedPath(path: string): boolean {
   return (
     EXCLUDED_PREFIXES.some((prefix) => path.startsWith(prefix)) ||
-    path.split("/").includes(EXCLUDED_SEGMENT) ||
+    path.split("/").some((segment) => EXCLUDED_SEGMENTS.includes(segment)) ||
     path.endsWith(EXCLUDED_SUFFIX)
   );
 }
@@ -72,6 +73,16 @@ function questionPreview(questionText: string): string {
   return firstLine.length > QUESTION_PREVIEW_LENGTH
     ? `${firstLine.slice(0, QUESTION_PREVIEW_LENGTH - 1)}…`
     : firstLine;
+}
+
+/** data.json that the plugin could read: a JSON object. */
+function isReadableSettings(json: string): boolean {
+  try {
+    const data: unknown = JSON.parse(json);
+    return typeof data === "object" && data !== null && !Array.isArray(data);
+  } catch {
+    return false;
+  }
 }
 
 const sameList = (a: string[] | undefined, b: string[]) =>
@@ -144,11 +155,19 @@ export class SyncEngine {
     // Settings first: they decide which notes are card files.
     const settingsEntry = blobs.find((e) => e.path === SETTINGS_PATH);
     let settingsJson: string | undefined;
+    let settingsSha = settingsEntry?.sha;
     if (settingsEntry && settingsEntry.sha === meta.settingsSha && meta.settingsJson !== undefined) {
       settingsJson = meta.settingsJson;
     } else if (settingsEntry) {
       settingsJson = (await gh.texts(repo, head.commitSha, [SETTINGS_PATH])).get(SETTINGS_PATH);
       if (settingsJson === undefined) throw missingText(SETTINGS_PATH);
+      // An unreadable data.json (e.g. half written) must not reclassify stored files with the
+      // plugin defaults: keep the previous valid settings. The old SHA stays, so the next
+      // refresh loads data.json again. Upload reads data.json itself and stays blocked.
+      if (!isReadableSettings(settingsJson) && meta.settingsJson !== undefined && isReadableSettings(meta.settingsJson)) {
+        settingsJson = meta.settingsJson;
+        settingsSha = meta.settingsSha;
+      }
     }
     const flashcardTags = parseSettings(settingsJson ?? "{}").settings.flashcardTags;
 
@@ -222,7 +241,7 @@ export class SyncEngine {
       headSha: head.commitSha,
       lastSync: new Date().toISOString(),
       settingsJson,
-      settingsSha: settingsEntry?.sha,
+      settingsSha,
       imageIndex,
       imageShas,
       skippedNotes: { flashcardTags, shas: skipped },
@@ -299,6 +318,8 @@ export class SyncEngine {
 
     const files = new Map<string, string>();
     const applied: string[] = [];
+    /** Applied reviews whose file changed, i.e. that are part of the commit. */
+    let committed = 0;
     const inflight: Record<string, InflightReview> = {};
     for (const [path, reviews] of byPath) {
       const original = texts.get(path)!;
@@ -306,7 +327,10 @@ export class SyncEngine {
       for (const d of result.dropped) dropped.set(d.id, d.reason);
       if (result.applied.length === 0) continue;
       applied.push(...result.applied);
-      if (result.text !== original) files.set(path, result.text);
+      if (result.text !== original) {
+        files.set(path, result.text);
+        committed += result.applied.length;
+      }
       // What the commit will hold for each review: its question's comment in the new text.
       const questions = parseNote(path, result.text, settings).questions;
       for (const id of result.applied) {
@@ -324,7 +348,7 @@ export class SyncEngine {
         head.commitSha,
         head.treeSha,
         files,
-        `Karteikarten (iPhone): ${applied.length} Wiederholungen`,
+        `Karteikarten (iPhone): ${committed} Wiederholungen`,
       );
     }
     await store.removeFromQueue([...applied, ...dropped.keys()]);

@@ -177,6 +177,7 @@ function vault(): Record<string, Content> {
     "Dashboard.md": "# Start\n",
     // Excluded paths, even with a card tag.
     "Material/x.md": "#lernen\n\nA::B\n",
+    "Bereich/Fach/Material/notiz.md": "#lernen\n\nK::L\n",
     "Fach/Abschriften/y.md": "#lernen\n\nC::D\n",
     "Fach/Skizze Kraft.excalidraw.md": "#lernen\n\nE::F\n",
     ".trash/alt.md": "#lernen\n\nG::H\n",
@@ -286,10 +287,18 @@ describe("Store", () => {
       "Fach/Abschriften/y.md",
       "Abschriften/y.md",
       "Fach/Skizze.excalidraw.md",
+      "Fach/Material/x.md",
+      "Bereich/Fach/Material/Unterordner/x.md",
     ]) {
       expect(isExcludedPath(p), p).toBe(true);
     }
-    for (const p of ["Fächer/Physik/Karten.md", "Fach/Material/x.md", "_System/Vorlagen/a.md", "Fach/Abschriften.md"]) {
+    for (const p of [
+      "Fächer/Physik/Karten.md",
+      "Fach/Materialien/x.md",
+      "Fach/Material.md",
+      "_System/Vorlagen/a.md",
+      "Fach/Abschriften.md",
+    ]) {
       expect(isExcludedPath(p), p).toBe(false);
     }
   });
@@ -692,6 +701,92 @@ describe("upload", () => {
     expect(report.dropped).toEqual([{ id: "rm", reason: "card-not-found", question: "A::B" }]);
     expect(gh.allTextPaths()).not.toContain("Material/x.md");
     expect([...gh.calls.commitFiles[0]!.files.keys()]).toEqual([CHEMIE]);
+  });
+});
+
+describe("upload: fix round 1", () => {
+  it("a review below a Material segment in a subject folder is dropped and never read or written", async () => {
+    const { gh, engine } = await refreshed();
+    const path = "Bereich/Fach/Material/notiz.md";
+    await enqueueAll(review({ id: "rmat", path, questionText: "K::L" }), r3());
+
+    const report = await engine.upload();
+    expect(report.error).toBeUndefined();
+    expect(report.uploaded).toBe(1);
+    expect(report.dropped).toEqual([{ id: "rmat", reason: "card-not-found", question: "K::L" }]);
+    expect(gh.allTextPaths()).not.toContain(path);
+    expect(gh.calls.tree).toEqual([]);
+    expect([...gh.calls.commitFiles[0]!.files.keys()]).toEqual([CHEMIE]);
+    expect(gh.file(path)).toBe("#lernen\n\nK::L\n");
+    expect(await store.queue()).toEqual([]);
+  });
+
+  it("the commit message counts only reviews whose file is part of the commit", async () => {
+    const { gh, engine } = await refreshed();
+    // Same schedule as already written: applied, but the file does not change.
+    const unchanged = review({
+      id: "r2same",
+      path: PHYSIK,
+      questionText: "Energie::Joule",
+      seenComment: "<!--SR:!2026-12-18,2,250-->",
+      newSchedule: { due: "2026-12-18", interval: 2, ease: 250 },
+    });
+    await enqueueAll(unchanged, r3());
+
+    const report = await engine.upload();
+    expect(report.error).toBeUndefined();
+    expect(report.uploaded).toBe(2);
+    expect(gh.calls.commitFiles).toHaveLength(1);
+    expect([...gh.calls.commitFiles[0]!.files.keys()]).toEqual([CHEMIE]);
+    expect(gh.calls.commitFiles[0]!.message).toBe("Karteikarten (iPhone): 1 Wiederholungen");
+    expect(gh.file(PHYSIK)).toBe(physik);
+    expect(await store.queue()).toEqual([]);
+  });
+});
+
+describe("refresh with an unreadable data.json", () => {
+  it("keeps classifying with the previous valid settings and deletes nothing because of defaults", async () => {
+    const gh = new FakeGitHub(vault());
+    const engine = new SyncEngine(store, gh);
+    await engine.refresh();
+
+    const physikEdited = physik.replace("Newton", "Newton (N)");
+    gh.push({
+      [SETTINGS_PATH]: "{ kaputt",
+      [PHYSIK]: physikEdited,
+      "Fächer/Bio/Karten.md": "#lernen/bio\n\nZelle::Einheit\n",
+      "Fächer/Bio/Alt.md": "---\ntags: [flashcards]\n---\nA::B\n",
+    });
+    const report = await engine.refresh();
+    expect(report.error).toBeUndefined();
+
+    const files = await store.files();
+    expect(files.map((f) => f.path).sort()).toEqual(["Fächer/Bio/Karten.md", CHEMIE, PHYSIK].sort());
+    expect(files.find((f) => f.path === PHYSIK)?.text).toBe(physikEdited);
+    const meta = await store.meta();
+    expect(meta.settingsJson).toBe(SETTINGS);
+    expect(meta.headSha).toBe(gh.ref);
+
+    // Fixed on the Mac: the new data.json is loaded again, not taken from the cache.
+    gh.calls.texts = [];
+    const fixed = JSON.stringify({ settings: { flashcardTags: ["#lernen"], baseEase: 260 } });
+    gh.push({ [SETTINGS_PATH]: fixed });
+    await engine.refresh();
+    expect(gh.allTextPaths()).toEqual([SETTINGS_PATH]);
+    expect((await store.meta()).settingsJson).toBe(fixed);
+  });
+
+  it("on the first sync without valid settings it uses the plugin defaults", async () => {
+    const files = vault();
+    files[SETTINGS_PATH] = "{ kaputt";
+    files["Fächer/Alt/Karten.md"] = "#flashcards\n\nA::B\n";
+    const gh = new FakeGitHub(files);
+    const report = await new SyncEngine(store, gh).refresh();
+    expect(report.error).toBeUndefined();
+    // Default tag #flashcards: only the notes with that tag are card files.
+    expect((await store.files()).map((f) => f.path).sort()).toEqual(
+      ["Fächer/Alt/Karten.md", "Fächer/Physik/_Übersicht.md"].sort(),
+    );
   });
 });
 
