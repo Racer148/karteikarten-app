@@ -12,6 +12,7 @@
     "capture-reference": "node scripts/capture-reference.mjs"
   },
   "dependencies": {
+    "clozecraft": "0.4.0",
     "preact": "^11.3.0"
   },
   "devDependencies": {
