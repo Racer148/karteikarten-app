@@ -128,6 +128,35 @@ describe("renderMarkdown: Bereinigung", () => {
     expect(root.querySelector("a[href]")).toBeNull();
   });
 
+  it("srcset, sizes und externe SVG-<image> laden nichts", () => {
+    const root = dom(
+      '<img src="x.png" srcset="https://example.com/a.png 2x" sizes="10px"> ' +
+        '<picture><source srcset="https://example.com/b.png"><img src="y.png"></picture> ' +
+        '<svg><image href="https://example.com/c.png"></image><image xlink:href="https://example.com/d.png"></image></svg>',
+    );
+    expect(root.querySelector("[srcset], [sizes]")).toBeNull();
+    for (const el of root.querySelectorAll("*")) {
+      for (const { value } of el.attributes) expect(value).not.toContain("example.com");
+    }
+    expect([...root.querySelectorAll("img")].map((i) => i.getAttribute("data-embed"))).toEqual(["x.png", "y.png"]);
+  });
+
+  it("$…$ in <code> und <kbd> bleibt Text", () => {
+    const root = dom("<code>$a$</code> und <kbd>x $b$</kbd> und <span>$c$</span>");
+    expect(root.querySelector("code")?.textContent).toBe("$a$");
+    expect(root.querySelector("kbd")?.textContent).toBe("x $b$");
+    expect(root.querySelectorAll(".katex")).toHaveLength(1);
+  });
+
+  it("KaTeX erzeugt keine Links (trust aus): \\href und \\url", () => {
+    const root = dom("$\\href{javascript:alert(1)}{x}$ und $\\url{javascript:alert(2)}$ und $\\href{https://example.com}{y}$");
+    expect(root.querySelectorAll(".katex").length).toBeGreaterThan(0);
+    expect(root.querySelector("[href]")).toBeNull();
+    for (const el of root.querySelectorAll("*")) {
+      for (const { value } of el.attributes) expect(value).not.toMatch(/javascript:/i);
+    }
+  });
+
   it("externe Bilder werden nicht geladen, sondern als Text gezeigt", () => {
     const root = dom('![Logo](https://example.com/logo.png) <img src="https://example.com/b.png">');
     expect(root.querySelector("img")).toBeNull();
@@ -148,8 +177,12 @@ describe("renderMarkdown: Bereinigung", () => {
     const mathBack = dom(withMath.questions[0]!.cards[0]!.back);
     expect(mathBack.querySelector("span.cloze .katex")).not.toBeNull();
     expect(dom("<span class='x'>vor $a$ und $b$</span>").querySelectorAll(".katex")).toHaveLength(2);
-    const hidden = dom("<span style='color:var(--code-comment)'>[...]</span>");
-    expect(hidden.querySelector("span.cloze.cloze-hidden")).not.toBeNull();
+    // Sequence clozes (ah/ha) hide the other gap: the plugin's "hiding" formatter.
+    const sequenced = parseNote("Ordner/Notiz.md", "---\ntags: [flashcards]\n---\n\n==ah;;Paris== liegt in ==ha;;Frankreich==\n", settings);
+    const hidden = dom(sequenced.questions[0]!.cards[0]!.front);
+    expect(hidden.querySelector("span.cloze:not(.cloze-hidden)")?.textContent).toBe("[...]");
+    expect(hidden.querySelector("span.cloze.cloze-hidden")?.textContent).toBe("[...]");
+    expect(hidden.querySelector("span[style]")).toBeNull();
   });
 
 });
@@ -198,6 +231,17 @@ describe("renderMarkdown: Obsidian", () => {
     expect(y!.getAttribute("height")).toBe("200");
     expect(z!.getAttribute("alt")).toBe("Ein Diagramm");
     expect(z!.hasAttribute("width")).toBe(false);
+  });
+
+  it("Markdown-Bilder ![alt|300](x.png) und |300x200 bekommen die Größe", () => {
+    const root = dom("![Skizze|300](a.png) ![|300x200](b.png) ![Logo|50](https://example.com/c.png)");
+    const [a, b] = [...root.querySelectorAll("img")];
+    expect(a!.getAttribute("width")).toBe("300");
+    expect(a!.hasAttribute("height")).toBe(false);
+    expect(a!.getAttribute("alt")).toBe("Skizze");
+    expect(b!.getAttribute("width")).toBe("300");
+    expect(b!.getAttribute("height")).toBe("200");
+    expect(root.querySelector(".bild-extern")?.textContent).toBe("Logo");
   });
 
   it("Markdown-Bilder mit relativem Pfad werden Platzhalter mit dekodiertem Pfad", () => {
@@ -283,6 +327,10 @@ describe("resolveImagePath", () => {
     expect(resolveImagePath("x.png", "a/n.md", index(["a/Bilder/x.png", "b/x.png"]))).toBe("a/Bilder/x.png");
   });
 
+  it("exakter Vault-Pfad gewinnt auch ohne Ordner im Link", () => {
+    expect(resolveImagePath("x.png", "a/b/n.md", index(["x.png", "a/b/c/x.png"]))).toBe("x.png");
+  });
+
   it("exakter Vault-Pfad gewinnt", () => {
     const idx = index(["a/x.png", "b/x.png"]);
     expect(resolveImagePath("b/x.png", "a/n.md", idx)).toBe("b/x.png");
@@ -308,7 +356,7 @@ describe("resolveImagePath", () => {
   });
 
   it("mehrere: längster gemeinsamer Ordner, dann kürzester Pfad, dann alphabetisch", () => {
-    expect(resolveImagePath("x.png", "a/b/n.md", index(["a/c/x.png", "a/b/c/x.png", "x.png"]))).toBe("a/b/c/x.png");
+    expect(resolveImagePath("x.png", "a/b/n.md", index(["a/c/x.png", "a/b/c/x.png", "z/x.png"]))).toBe("a/b/c/x.png");
     expect(resolveImagePath("x.png", "q/n.md", index(["lang/lang/x.png", "kurz/x.png"]))).toBe("kurz/x.png");
     expect(resolveImagePath("x.png", "q/n.md", index(["b/x.png", "a/x.png"]))).toBe("a/x.png");
   });
@@ -374,6 +422,17 @@ describe("createImageResolver", () => {
     const { store, gh } = fakes(meta);
     await createImageResolver(store, gh, repo)("s.svg", "n.md");
     expect(created[0]!.type).toBe("image/svg+xml");
+  });
+
+  it("dispose gibt alle Object-URLs frei", async () => {
+    URL.revokeObjectURL = vi.fn() as typeof URL.revokeObjectURL;
+    const { store, gh } = fakes(meta);
+    const resolve = createImageResolver(store, gh, repo);
+    const urls = [await resolve("x.png", "a/n.md"), await resolve("s.svg", "n.md")];
+    resolve.dispose();
+    expect(vi.mocked(URL.revokeObjectURL).mock.calls.map((c) => c[0]).sort()).toEqual([...urls].sort());
+    // Afterwards a new URL is made, not the revoked one handed out.
+    expect(await resolve("x.png", "a/n.md")).toBe("blob:test/3");
   });
 
   it("eine Object-URL pro SHA", async () => {

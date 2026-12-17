@@ -14,6 +14,13 @@
   --karte-cloze-bg: rgba(33, 150, 243, 0.14);
   --karte-callout-bg-alpha: 0.1;
 
+  /* Note styles (position: fixed, huge margins, z-index) stay inside the card and never
+     cover the app around it: paint containment clips to the card and makes it the
+     containing block for fixed elements; isolation keeps z-index local. */
+  contain: paint;
+  isolation: isolate;
+  position: relative;
+
   color: var(--karte-text);
   font-size: 1.0625rem;
   line-height: 1.5;

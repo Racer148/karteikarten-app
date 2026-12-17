@@ -16,7 +16,7 @@ import "./card.css";
 import { calloutPlugin } from "./callouts";
 import { wikilinkPlugin } from "./embeds";
 
-export { createImageResolver, hydrateImages, resolveImagePath, type ImageResolver } from "./embeds";
+export { createImageResolver, hydrateImages, resolveImagePath, type CachingImageResolver, type ImageResolver } from "./embeds";
 
 // --- Text that Obsidian does not show ---
 
@@ -105,13 +105,35 @@ function highlightRule(state: StateInline, silent: boolean): boolean {
  * like `<span style=…>`, even with text in between. Obsidian renders such math, and the
  * plugin's clozes are exactly such spans (`==$x$==` → `<span style='color:#2196f3'>$x$</span>`).
  * This rule runs just before the math rules and only ends the HTML token's run (flushes the
- * pending text, or adds an empty text token); it never consumes input.
+ * pending text, or adds an empty text token); it never consumes input. Inside an open
+ * `<code>` or `<kbd>` it does nothing, so `$…$` there stays literal text.
  */
 function mathAfterHtmlRule(state: StateInline, silent: boolean): boolean {
   if (silent || state.src.charCodeAt(state.pos) !== 0x24 /* $ */) return false;
+  if (insideLiteralHtml(state.tokens)) return false;
   if (state.pending !== "") state.pushPending();
   else if (state.tokens.at(-1)?.type === "html_inline") state.push("text", "", 0);
   return false;
+}
+
+const LITERAL_TAGS = new Set(["code", "kbd"]);
+
+/** True if the inline HTML tags so far leave a `<code>` or `<kbd>` open. */
+function insideLiteralHtml(tokens: StateInline["tokens"]): boolean {
+  const open: string[] = [];
+  for (const token of tokens) {
+    if (token.type !== "html_inline") continue;
+    const tag = /^<(\/?)([a-zA-Z][a-zA-Z0-9-]*)/.exec(token.content);
+    if (!tag) continue;
+    const name = tag[2]!.toLowerCase();
+    if (tag[1]) {
+      const at = open.lastIndexOf(name);
+      if (at >= 0) open.length = at;
+    } else if (!token.content.endsWith("/>")) {
+      open.push(name);
+    }
+  }
+  return open.some((name) => LITERAL_TAGS.has(name));
 }
 
 // --- Parser ---
@@ -145,6 +167,11 @@ const PURIFY_CONFIG = {
 const CLOZE_SHOWN = /^\s*color\s*:\s*#2196f3\s*;?\s*$/i;
 const CLOZE_HIDDEN = /^\s*color\s*:\s*var\(--code-comment\)\s*;?\s*$/i;
 
+/** An URL that would load from outside the app: any scheme (except data:image) or `//host`. */
+function isForeignUrl(url: string): boolean {
+  return /^([a-z][a-z0-9+.-]*:|\/\/)/i.test(url.trim()) && !/^data:image\//i.test(url.trim());
+}
+
 function safeDecode(src: string): string {
   try {
     return decodeURI(src);
@@ -172,14 +199,32 @@ function finish(body: HTMLElement): string[] {
     }
   }
 
+  // Responsive sources would load past the placeholder logic below.
+  for (const el of body.querySelectorAll("[srcset], [sizes]")) {
+    el.removeAttribute("srcset");
+    el.removeAttribute("sizes");
+  }
+  // SVG <image href> / xlink:href to anything outside the app: the element goes.
+  for (const el of body.querySelectorAll("image, feImage")) {
+    const foreign = [...el.attributes].some((a) => (a.localName === "href" || a.name.endsWith(":href")) && isForeignUrl(a.value));
+    if (foreign) el.remove();
+  }
+
   for (const img of body.querySelectorAll("img")) {
+    // Obsidian's size in Markdown images: ![alt|300](x.png), ![alt|300x200](x.png).
+    const sized = /^(.*?)\|(\d+)(?:x(\d+))?$/.exec(img.getAttribute("alt") ?? "");
+    if (sized) {
+      img.setAttribute("alt", sized[1]!.trim());
+      img.setAttribute("width", sized[2]!);
+      if (sized[3]) img.setAttribute("height", sized[3]);
+    }
     if (img.hasAttribute("data-embed")) {
       img.removeAttribute("src");
       continue;
     }
     const src = img.getAttribute("src");
     if (src === null || /^data:image\//i.test(src)) continue;
-    if (/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(src)) {
+    if (isForeignUrl(src)) {
       // External (the CSP would block it anyway) or another scheme: alt text instead.
       const note = doc.createElement("span");
       note.className = "bild-extern";

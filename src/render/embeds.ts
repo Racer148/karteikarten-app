@@ -15,6 +15,9 @@ import type { Store } from "../sync/store";
 /** Image link (file name or path) → object URL, or null if unknown or not loadable (offline). */
 export type ImageResolver = (name: string, fromPath: string) => Promise<string | null>;
 
+/** A resolver that owns its object URLs; `dispose()` revokes them all (e.g. on a new refresh). */
+export type CachingImageResolver = ImageResolver & { dispose(): void };
+
 const MIME_TYPES: Record<string, string> = {
   png: "image/png",
   jpg: "image/jpeg",
@@ -130,8 +133,9 @@ function commonPrefixLength(a: string[], b: string[]): number {
 /**
  * The vault path an image link from the note `fromPath` refers to, or null.
  * `index` is `Meta.imageIndex` (file name → paths). Order:
- * 1. A link with a folder that names an existing path: as vault path, else relative to the
- *    note (`./` and `../` only relative). Otherwise only paths that end with the link count.
+ * 1. The link as an exact vault path, for every link (`x.png` thus means a root `x.png`
+ *    first). A link with a folder may also name a path relative to the note; `./` and `../`
+ *    are only relative. If a link with a folder names no path, only paths that end with it count.
  * 2. A file in the note's folder.
  * 3. The only file with that name.
  * 4. Several: the longest common folder prefix with the note's folder, then the shortest
@@ -154,15 +158,17 @@ export function resolveImagePath(link: string, fromPath: string, index: Record<s
   const folder = folderOf(fromPath);
   const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
-  if (cleaned.includes("/")) {
-    const relative = normalizePath(`${folder}/${cleaned}`);
-    const absolute = normalizePath(cleaned);
-    const tries = /^\.\.?\//.test(cleaned) ? [relative] : [absolute, relative];
-    for (const wanted of tries) {
-      const hit = candidates.find((c) => c === wanted) ?? candidates.find((c) => same(c, wanted));
-      if (hit) return hit;
-    }
-    const suffix = `/${absolute.replace(/^(\.\.\/)+/, "")}`.toLowerCase();
+  const hasFolder = cleaned.includes("/");
+  const absolute = normalizePath(cleaned);
+  const relative = normalizePath(`${folder}/${cleaned}`);
+  const tries = /^\.\.?\//.test(cleaned) ? [relative] : hasFolder ? [absolute, relative] : [absolute];
+  for (const wanted of tries) {
+    const hit = candidates.find((c) => c === wanted) ?? candidates.find((c) => same(c, wanted));
+    if (hit) return hit;
+  }
+
+  if (hasFolder) {
+    const suffix = `/${absolute}`.toLowerCase();
     const tail = candidates.filter((c) => `/${c}`.toLowerCase().endsWith(suffix));
     // No path ends like the link: fall back to the file name, so a moved image still shows.
     if (tail.length > 0) candidates = tail;
@@ -185,9 +191,11 @@ export function resolveImagePath(link: string, fromPath: string, index: Record<s
  * Resolver over the device cache and GitHub. Cache first (`store.image`), else `gh.blob`,
  * stored with `store.putImage`. One object URL per blob SHA for the life of the resolver;
  * a failed load is not remembered, so it is tried again later (e.g. back online).
+ * `dispose()` revokes every object URL made so far; later calls make new ones.
  */
-export function createImageResolver(store: Store, gh: GitHub, repo: RepoRef): ImageResolver {
+export function createImageResolver(store: Store, gh: GitHub, repo: RepoRef): CachingImageResolver {
   const urls = new Map<string, Promise<string | null>>();
+  const created = new Set<string>();
 
   async function load(sha: string, path: string): Promise<string> {
     const type = MIME_TYPES[extension(path)] ?? "application/octet-stream";
@@ -201,10 +209,12 @@ export function createImageResolver(store: Store, gh: GitHub, repo: RepoRef): Im
         // Storage full or unavailable: the image still shows this time.
       }
     }
-    return URL.createObjectURL(blob.type === type ? blob : new Blob([blob], { type }));
+    const url = URL.createObjectURL(blob.type === type ? blob : new Blob([blob], { type }));
+    created.add(url);
+    return url;
   }
 
-  return async (name, fromPath) => {
+  const resolve: ImageResolver = async (name, fromPath) => {
     let index: Record<string, string[]>;
     let shas: Record<string, string>;
     try {
@@ -228,6 +238,14 @@ export function createImageResolver(store: Store, gh: GitHub, repo: RepoRef): Im
     }
     return url;
   };
+
+  const dispose = () => {
+    for (const url of created) URL.revokeObjectURL(url);
+    created.clear();
+    urls.clear();
+  };
+
+  return Object.assign(resolve, { dispose });
 }
 
 /**
