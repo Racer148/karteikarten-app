@@ -2,6 +2,9 @@
  * Reads the Spaced Repetition plugin's data.json (v1.15.4) into the settings
  * the app needs. Port of `DEFAULT_SETTINGS`, `upgradeSettings` and
  * `DataManager.loadData` from the plugin's main.js.
+ *
+ * Ported from obsidian-spaced-repetition (MIT, https://github.com/st3v3nmw/obsidian-spaced-repetition);
+ * licence and copyright in THIRD_PARTY_NOTICES.md.
  */
 
 export type SrSettings = {

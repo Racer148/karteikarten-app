@@ -5,6 +5,9 @@
  * `CardDueDateHistogram.calculateFromDeckTree` from the plugin's main.js.
  *
  * Deviations from the plugin are marked "App:".
+ *
+ * Ported from obsidian-spaced-repetition (MIT, https://github.com/st3v3nmw/obsidian-spaced-repetition);
+ * licence and copyright in THIRD_PARTY_NOTICES.md.
  */
 
 import { daysBetween, today, type Clock } from "./clock";

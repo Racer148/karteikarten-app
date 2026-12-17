@@ -2,6 +2,9 @@
  * "Today" and calendar dates like the Spaced Repetition plugin (v1.15.4).
  * Port of `LiveDateProvider.today` and the day boundary set up in `OsrCore`'s
  * constructor (main.js). Dates are local calendar dates as "YYYY-MM-DD".
+ *
+ * Ported from obsidian-spaced-repetition (MIT, https://github.com/st3v3nmw/obsidian-spaced-repetition);
+ * licence and copyright in THIRD_PARTY_NOTICES.md.
  */
 
 import type { SrSettings } from "./settings";

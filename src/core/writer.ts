@@ -9,6 +9,9 @@
  * byte stays as it was: line endings, BOM, trailing spaces, block IDs, blank lines at the end.
  * Wherever the plugin's output does not touch other bytes, the result is the same as the
  * plugin's.
+ *
+ * Ported from obsidian-spaced-repetition (MIT, https://github.com/st3v3nmw/obsidian-spaced-repetition);
+ * licence and copyright in THIRD_PARTY_NOTICES.md.
  */
 
 import { parseNote, type Question, type Schedule } from "./parser";

@@ -5,6 +5,9 @@
  * NOTES data store's schedule reading from the plugin's main.js.
  *
  * Quirks of the plugin are kept on purpose (see the comments marked "Plugin:").
+ *
+ * Ported from obsidian-spaced-repetition (MIT, https://github.com/st3v3nmw/obsidian-spaced-repetition);
+ * licence and copyright in THIRD_PARTY_NOTICES.md.
  */
 
 import { ClozeCrafter } from "clozecraft";

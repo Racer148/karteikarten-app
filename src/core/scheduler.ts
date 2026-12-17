@@ -6,6 +6,9 @@
  * and `textInterval`/`formatScheduleInterval` from the plugin's main.js.
  *
  * Floating point operations keep the plugin's order so results are identical.
+ *
+ * Ported from obsidian-spaced-repetition (MIT, https://github.com/st3v3nmw/obsidian-spaced-repetition);
+ * licence and copyright in THIRD_PARTY_NOTICES.md.
  */
 
 import { addDays, daysBetween, localMidnight, TICKS_PER_DAY } from "./clock";
