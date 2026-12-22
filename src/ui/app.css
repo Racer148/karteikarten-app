@@ -16,14 +16,26 @@
   --gruen: #248a3d;
   --orange: #c45d00;
   --rot: #d70015;
-  --blau: #0062cc;
+  /* Index cards: edge, red head line and the four ratings (as in the vault's Obsidian plugin). */
+  --kante: #cfcfd6;
+  --kopflinie: #d9485a;
+  --nochmal: #b3261e;
+  --schwer: #8a5000;
+  --gut: #175ea8;
+  --einfach: #1c6b42;
+  /* Full colours below a swiped card: white text stays readable in light and dark. */
+  --nochmal-voll: #b3261e;
+  --gut-voll: #175ea8;
   --info-bg: rgba(0, 122, 255, 0.1);
   --warn-bg: rgba(255, 149, 0, 0.14);
   --fehler-bg: rgba(255, 59, 48, 0.12);
   --schatten: 0 1px 2px rgba(0, 0, 0, 0.06), 0 4px 16px rgba(0, 0, 0, 0.05);
   --radius: 14px;
+  --karten-radius: 10px;
   --rand: max(16px, env(safe-area-inset-left, 0px));
   --rand-rechts: max(16px, env(safe-area-inset-right, 0px));
+  /* On iPad and Mac the content stays in a readable column. */
+  --spalte: 760px;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -38,7 +50,12 @@
     --gruen: #30d158;
     --orange: #ff9f0a;
     --rot: #ff453a;
-    --blau: #409cff;
+    --kante: #3a3a3e;
+    --kopflinie: #ec6a7a;
+    --nochmal: #ff9a90;
+    --schwer: #f0b45e;
+    --gut: #8cc2ff;
+    --einfach: #7fd3a4;
     --info-bg: rgba(10, 132, 255, 0.18);
     --warn-bg: rgba(255, 159, 10, 0.18);
     --fehler-bg: rgba(255, 69, 58, 0.18);
@@ -232,20 +249,24 @@ input, textarea, select { font-size: 16px; } /* below 16px iOS zooms into the fi
 
 /* --- Deck list --- */
 
+.stapel-liste > * { max-width: var(--spalte); margin-left: auto; margin-right: auto; }
 .titel-gross {
   font-size: 34px;
   font-weight: 700;
   letter-spacing: 0.01em;
-  margin: 8px 0 12px;
+  margin: 8px auto 16px;
+  padding-bottom: 8px;
+  border-bottom: 2px solid var(--kopflinie);
 }
 
-.liste, .liste-unter { list-style: none; margin: 0; padding: 0; }
+.liste, .liste-unter { list-style: none; margin-top: 0; padding: 0; }
+.liste-unter { margin: 0; }
 .liste {
   background: var(--flaeche);
-  border-radius: var(--radius);
-  box-shadow: var(--schatten);
+  border-radius: var(--karten-radius);
+  border: 1px solid var(--kante);
   overflow: hidden;
-  margin: 0 0 20px;
+  margin-bottom: 20px;
 }
 
 .zeile {
@@ -292,12 +313,12 @@ input, textarea, select { font-size: 16px; } /* below 16px iOS zooms into the fi
   transition: background 100ms ease-out;
 }
 .zeile-knopf:active { background: var(--flaeche-gedrueckt); }
+/* Long deck names wrap at their hyphens instead of being cut off. */
 .zeile-name {
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
 }
 .zeile-alle { font-weight: 600; }
 
@@ -307,11 +328,11 @@ input, textarea, select { font-size: 16px; } /* below 16px iOS zooms into the fi
   color: var(--gedaempft);
   font-variant-numeric: tabular-nums;
 }
-.zahl-faellig { color: var(--akzent); font-weight: 600; }
-.zahl-neu { color: var(--gruen); font-weight: 600; }
-.zahlen.leer .zahl-faellig, .zahlen.leer .zahl-neu { color: var(--gedaempft); font-weight: 400; }
+.zahl-faellig { color: var(--gut); font-weight: 600; }
+.zahl-neu { color: var(--einfach); font-weight: 600; }
+.zahl-null { color: var(--gedaempft); font-weight: 400; }
 
-.leer-text { color: var(--gedaempft); text-align: center; padding: 24px 12px; margin: 0; }
+.leer-text { color: var(--gedaempft); text-align: center; padding: 24px 12px; margin-top: 0; margin-bottom: 0; }
 
 .fusszeile {
   display: flex;
@@ -362,31 +383,112 @@ input, textarea, select { font-size: 16px; } /* below 16px iOS zooms into the fi
 }
 .rest { font-size: 13px; color: var(--gedaempft); font-variant-numeric: tabular-nums; }
 
-.karten-flaeche { padding-bottom: 16px; }
-.karten-blatt {
-  background: var(--flaeche);
-  border-radius: 18px;
-  box-shadow: var(--schatten);
-  padding: 20px 18px;
-  margin: 4px 0 0;
+/* The table with the pile: the next card lies exactly below the top one, a further one shows
+   as an edge. The sheet scrolls inside itself, so the pile stays put. */
+.lernen { overflow: hidden; }
+.lernen-hinweis { flex: none; margin: 4px var(--rand-rechts) 8px var(--rand); }
+.stapel {
+  --stapel-unten: 12px;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  max-width: calc(var(--spalte) + var(--rand) + var(--rand-rechts));
+  box-sizing: border-box;
+  margin: 0 auto;
+  padding: 2px var(--rand-rechts) var(--stapel-unten) var(--rand);
+  position: relative;
+  isolation: isolate;
 }
+.stapel-mehr::before, .stapel-mehr::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 2px var(--rand-rechts) var(--stapel-unten) var(--rand);
+  background: var(--flaeche);
+  border: 1px solid var(--kante);
+  border-radius: var(--karten-radius);
+}
+.stapel-mehr::after {
+  z-index: -2;
+  inset: 12px calc(var(--rand-rechts) + 7px) calc(var(--stapel-unten) - 6px) calc(var(--rand) + 7px);
+}
+
+.karten-blatt {
+  position: relative;
+  z-index: 1;
+  height: 100%;
+  box-sizing: border-box;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y pinch-zoom; /* sideways belongs to swipe.ts */
+  background: var(--flaeche);
+  border: 1px solid var(--kante);
+  border-radius: var(--karten-radius);
+  padding: 0 18px 24px;
+}
+.karten-vorne { cursor: pointer; }
 /* Focused by the app after a tap (tabIndex -1), not by the user: no ring. */
 .karten-blatt:focus { outline: none; }
 .karten-kontext {
-  margin: 0 4px 8px;
+  margin: 0 0 18px;
+  padding: 12px 0 8px;
+  border-bottom: 2px solid var(--kopflinie);
   font-size: 13px;
   line-height: 1.35;
   color: var(--gedaempft);
   overflow-wrap: anywhere;
 }
+.karten-blatt > .karte:first-child { padding-top: 18px; }
 .karte { font-size: 18px; line-height: 1.5; -webkit-user-select: text; user-select: text; }
+/* The question stands out from the answer below the line. */
+.karten-vorne .karte > p, .karte:has(> hr) > p:not(hr ~ p) {
+  font-size: 1.15em;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.karten-blatt summary.callout-title { min-height: 32px; display: flex; align-items: center; }
+
+/* The rating below a swiped card, exactly as large as the card. Its text stands where the card
+   makes room; from the threshold on (data-scharf) letting go rates. */
+.wisch {
+  position: absolute;
+  z-index: 0;
+  inset: 2px var(--rand-rechts) var(--stapel-unten) var(--rand);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 0 18px;
+  border-radius: var(--karten-radius);
+  color: var(--farbe);
+  background: color-mix(in srgb, var(--farbe) 16%, var(--flaeche));
+  line-height: 1.25;
+  visibility: hidden;
+  pointer-events: none;
+  transition: background-color 120ms, color 120ms;
+}
+.wisch-left { --farbe: var(--nochmal); --voll: var(--nochmal-voll); align-items: flex-end; }
+.wisch-right { --farbe: var(--gut); --voll: var(--gut-voll); align-items: flex-start; }
+.stapel[data-wisch="left"] > .wisch-left, .stapel[data-wisch="right"] > .wisch-right { visibility: visible; }
+.stapel[data-scharf] > .wisch { background: var(--voll); color: #fff; }
+.wisch-name { font-size: 20px; font-weight: 700; }
+.wisch-intervall { font-size: 15px; font-variant-numeric: tabular-nums; }
 
 .aktionen {
   flex: none;
-  padding: 10px var(--rand-rechts) calc(10px + env(safe-area-inset-bottom, 0px)) var(--rand);
-  background: var(--hintergrund);
-  border-top: 0.5px solid var(--linie);
+  width: 100%;
+  max-width: calc(var(--spalte) + var(--rand) + var(--rand-rechts));
+  box-sizing: border-box;
+  margin: 0 auto;
+  padding: 4px var(--rand-rechts) calc(10px + env(safe-area-inset-bottom, 0px)) var(--rand);
 }
+.tipp-hinweis {
+  display: block;
+  width: 100%;
+  min-height: 60px;
+  color: var(--gedaempft);
+  font-size: 16px;
+}
+.tipp-hinweis:active { opacity: 0.5; }
 
 .bewertung {
   display: grid;
@@ -396,7 +498,8 @@ input, textarea, select { font-size: 16px; } /* below 16px iOS zooms into the fi
 .bewerten {
   --farbe: var(--akzent);
   min-height: 60px;
-  border-radius: var(--radius);
+  border: 1px solid var(--kante);
+  border-radius: var(--karten-radius);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -404,18 +507,18 @@ input, textarea, select { font-size: 16px; } /* below 16px iOS zooms into the fi
   gap: 2px;
   padding: 6px 4px;
   color: var(--farbe);
-  background: color-mix(in srgb, var(--farbe) 14%, transparent);
+  background: var(--flaeche);
   transition: transform 100ms ease-out, background 100ms ease-out;
 }
 .bewerten:active:not(:disabled) {
   transform: scale(0.96);
-  background: color-mix(in srgb, var(--farbe) 24%, transparent);
+  background: color-mix(in srgb, var(--farbe) 20%, var(--flaeche));
 }
 .bewerten:disabled { opacity: 0.4; }
-.bewerten-again { --farbe: var(--rot); }
-.bewerten-hard { --farbe: var(--orange); }
-.bewerten-good { --farbe: var(--gruen); }
-.bewerten-easy { --farbe: var(--blau); }
+.bewerten-again { --farbe: var(--nochmal); }
+.bewerten-hard { --farbe: var(--schwer); }
+.bewerten-good { --farbe: var(--gut); }
+.bewerten-easy { --farbe: var(--einfach); }
 .bewerten-text {
   font-size: 16px;
   font-weight: 600;
@@ -424,7 +527,14 @@ input, textarea, select { font-size: 16px; } /* below 16px iOS zooms into the fi
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.bewerten-intervall { font-size: 13px; opacity: 0.85; font-variant-numeric: tabular-nums; }
+.bewerten-intervall { font-size: 13px; color: var(--gedaempft); font-variant-numeric: tabular-nums; }
+
+/* iPhone in landscape: the card gets the height. */
+@media (orientation: landscape) and (max-height: 480px) {
+  .lernen .navigation { min-height: 44px; padding-top: 0; padding-bottom: 0; }
+  .bewerten { flex-direction: row; gap: 6px; min-height: 44px; }
+  .tipp-hinweis { min-height: 44px; }
+}
 
 .fertig {
   display: flex;
@@ -530,5 +640,6 @@ input, textarea, select { font-size: 16px; } /* below 16px iOS zooms into the fi
 @media (hover: hover) and (pointer: fine) {
   .zeile-knopf:hover, .aufklapper:hover { background: var(--flaeche-gedrueckt); }
   .text-knopf:hover, .zurueck:hover, .syncbar-knopf:hover { opacity: 0.75; }
-  .bewerten:hover:not(:disabled) { background: color-mix(in srgb, var(--farbe) 22%, transparent); }
+  .bewerten:hover:not(:disabled) { border-color: var(--farbe); }
+  .tipp-hinweis:hover { color: var(--text); }
 }

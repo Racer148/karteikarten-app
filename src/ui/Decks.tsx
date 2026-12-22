@@ -12,10 +12,10 @@ const countText = (c: DeckCounts) => `${c.due} fällig · ${c.new} neu`;
 function Counts(props: { counts: DeckCounts }) {
   const { due, new: fresh } = props.counts;
   return (
-    <span class={`zahlen${due === 0 && fresh === 0 ? " leer" : ""}`}>
-      <span class="zahl-faellig">{due} fällig</span>
+    <span class="zahlen">
+      <span class={due === 0 ? "zahl-null" : "zahl-faellig"}>{due} fällig</span>
       <span class="trenner"> · </span>
-      <span class="zahl-neu">{fresh} neu</span>
+      <span class={fresh === 0 ? "zahl-null" : "zahl-neu"}>{fresh} neu</span>
     </span>
   );
 }
@@ -85,7 +85,7 @@ export function Decks(props: {
 
   return (
     <div class="bildschirm">
-      <div class="inhalt">
+      <div class="inhalt stapel-liste">
         <h1 class="titel-gross">Stapel</h1>
 
         {props.warnings.length > 0 && (

@@ -22,7 +22,14 @@ Safari und die App auf dem Home-Bildschirm haben getrennte Speicher. Richtest du
 
 Nach dem ersten Laden geht alles auch offline. Bewertungen werden gesammelt und hochgeladen, sobald wieder Netz da ist.
 
-## 3. Mac und iPhone abwechselnd nutzen
+## 3. Lernen
+
+- **Karte antippen:** zeigt die Antwort. „Details“ klappst du mit einem Tipp darauf auf.
+- **Nach rechts wischen:** Gut. **Nach links wischen:** Nochmal. Die Bewertung zählt, sobald die Fläche unter der Karte kräftig gefärbt ist, oder bei einem schnellen Wisch. Ziehst du die Karte vorher zurück, passiert nichts.
+- **Schwer** und **Einfach** gibt es über die Knöpfe unter der Karte.
+- **Am Mac im Browser:** Karte anklicken oder Leertaste, bewerten mit den Tasten 1 bis 4 oder mit zwei Fingern auf dem Trackpad wischen.
+
+## 4. Mac und iPhone abwechselnd nutzen
 
 - **Faustregel:** Bevor du am Mac lernst, in Obsidian einmal **Pull** ausführen (Befehlspalette: „Obsidian Git: Pull“). Obsidian holt sich zusätzlich alle 10 Minuten den Stand von GitHub.
 - Das iPhone lädt beim Öffnen der App, beim Zurückkehren in die App und nach dem Lernen. Mit einem Tipp auf die obere Leiste startest du den Abgleich von Hand.
@@ -31,7 +38,7 @@ Nach dem ersten Laden geht alles auch offline. Bewertungen werden gesammelt und 
   - **↑ 3 nicht hochgeladen**: Bewertungen warten auf Netz.
   - **offline**: kein Netz. Lernen geht trotzdem.
 
-## 4. „Handy-Bewertung verworfen“
+## 5. „Handy-Bewertung verworfen“
 
 Lernst du dieselbe Karte auf beiden Geräten, bevor sie sich abgeglichen haben, gilt **die Bewertung, die zuerst auf GitHub ankommt**. Die andere wird nicht hineingemischt. Meist ist das die vom Mac. Die App meldet das so:
 
@@ -40,7 +47,7 @@ Lernst du dieselbe Karte auf beiden Geräten, bevor sie sich abgeglichen haben, 
 
 Es geht nichts kaputt. Die Karte kommt einfach zum nächsten Termin wieder.
 
-## 5. Git-Konflikt in Obsidian
+## 6. Git-Konflikt in Obsidian
 
 Selten bearbeiten Mac und iPhone dieselbe Zeile, bevor Obsidian gezogen hat. Dann meldet obsidian-git einen Konflikt, und in der Notiz stehen Markierungen wie diese:
 

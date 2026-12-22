@@ -140,6 +140,8 @@ beforeEach(() => {
   visibility = "visible";
   Object.defineProperty(document, "visibilityState", { configurable: true, get: () => visibility });
   Object.defineProperty(navigator, "onLine", { configurable: true, get: () => true });
+  // A phone: no mouse, animations on.
+  window.matchMedia = ((query: string) => ({ matches: false, media: query })) as unknown as typeof window.matchMedia;
 });
 
 afterEach(() => {
@@ -356,7 +358,7 @@ async function openDeck(name: RegExp) {
 }
 
 describe("Lernen", () => {
-  it("Antwort zeigen → Antwort sichtbar → Good → genau ein enqueue → nächste Karte", async () => {
+  it("Karte antippen → Antwort sichtbar → Gut → genau ein enqueue → nächste Karte", async () => {
     const store = storeWith();
     renderApp(store);
     await openDeck(/^fach/);
@@ -365,16 +367,16 @@ describe("Lernen", () => {
     expect(await screen.findByText("Frage B")).toBeTruthy();
     expect(screen.getByText("Noch 1 fällig · 1 neu")).toBeTruthy();
     expect(screen.queryByText("Antwort Frage B")).toBeNull();
-    expect(screen.queryByRole("button", { name: /^Good/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Gut/ })).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Antwort zeigen" }));
+    fireEvent.click(screen.getByText("Frage B"));
     expect(await screen.findByText("Antwort Frage B")).toBeTruthy();
     // Basic card: front, separator, back.
     expect(document.querySelector(".karte hr")).not.toBeNull();
-    const labels = screen.getAllByRole("button", { name: /^(Again|Hard|Good|Easy)/ }).map((b) => b.textContent);
-    expect(labels.map((l) => l!.replace(/\d.*$/, ""))).toEqual(["Again", "Hard", "Good", "Easy"]);
+    const labels = screen.getAllByRole("button", { name: /^(Nochmal|Schwer|Gut|Einfach)/ }).map((b) => b.textContent);
+    expect(labels.map((l) => l!.replace(/\d.*$/, ""))).toEqual(["Nochmal", "Schwer", "Gut", "Einfach"]);
 
-    fireEvent.click(screen.getByRole("button", { name: /^Good/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Gut/ }));
     expect(await screen.findByText("Frage A")).toBeTruthy();
     expect(store.enqueue).toHaveBeenCalledTimes(1);
     const review = (store.enqueue as ReturnType<typeof vi.fn>).mock.calls[0]![0] as PendingReview;
@@ -386,24 +388,24 @@ describe("Lernen", () => {
   it("Bewertungsknöpfe nennen das Intervall in Worten", async () => {
     renderApp(storeWith({ files: [{ path: "N.md", sha: "n", text: note("neu", card("Neue Frage")) }] }));
     await openDeck(/^neu/);
-    fireEvent.click(await screen.findByRole("button", { name: "Antwort zeigen" }));
-    expect(await screen.findByRole("button", { name: "Again, 1 Minute" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Hard, 1 Tag" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Good, 3 Tage" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Easy, 4 Tage" })).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: "Karte antippen" }));
+    expect(await screen.findByRole("button", { name: "Nochmal, 1 Minute" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Schwer, 1 Tag" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Gut, 3 Tage" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Einfach, 4 Tage" })).toBeTruthy();
   });
 
-  it("der Fokus geht nach „Antwort zeigen“ und nach dem Bewerten auf die Karte, am Ende auf „Zurück“", async () => {
+  it("der Fokus geht nach dem Aufdecken und dem Bewerten auf die Karte, am Ende auf „Zurück“", async () => {
     renderApp(storeWith());
     await openDeck(/^fach/);
-    fireEvent.click(await screen.findByRole("button", { name: "Antwort zeigen" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Karte antippen" }));
     await waitFor(() => expect(document.activeElement?.classList.contains("karten-blatt")).toBe(true));
     (document.activeElement as HTMLElement).blur();
-    fireEvent.click(screen.getByRole("button", { name: /^Good/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Gut/ }));
     await screen.findByText("Frage A");
     await waitFor(() => expect(document.activeElement?.classList.contains("karten-blatt")).toBe(true));
-    fireEvent.click(screen.getByRole("button", { name: "Antwort zeigen" }));
-    fireEvent.click(await screen.findByRole("button", { name: /^Good/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Karte antippen" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Gut/ }));
     const done = await screen.findByRole("button", { name: "Zurück zu den Stapeln" });
     await waitFor(() => expect(document.activeElement).toBe(done));
   });
@@ -432,31 +434,31 @@ describe("Lernen", () => {
     });
     renderApp(store);
     await openDeck(/^fach/);
-    fireEvent.click(await screen.findByRole("button", { name: "Antwort zeigen" }));
-    fireEvent.click(await screen.findByRole("button", { name: /^Good/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Karte antippen" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Gut/ }));
     expect(await screen.findByText(/Bewertung konnte auf diesem Gerät nicht gespeichert werden/)).toBeTruthy();
     expect(await screen.findByRole("button", { name: /^Alle/ })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Antwort zeigen" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Karte antippen" })).toBeNull();
   });
 
   it("zeigt Intervalle unter den Knöpfen nur mit showIntervalInReviewButtons", async () => {
-    const meta: Meta = { settingsJson: JSON.stringify({ settings: { showIntervalInReviewButtons: false, flashcardGoodText: "Gut" } }) };
+    const meta: Meta = { settingsJson: JSON.stringify({ settings: { showIntervalInReviewButtons: false, flashcardGoodText: "Passt" } }) };
     renderApp(storeWith({ meta }));
     await openDeck(/^fach/);
-    fireEvent.click(await screen.findByRole("button", { name: "Antwort zeigen" }));
-    const good = await screen.findByRole("button", { name: "Gut" });
-    expect(good.textContent).toBe("Gut");
+    fireEvent.click(await screen.findByRole("button", { name: "Karte antippen" }));
+    const good = await screen.findByRole("button", { name: "Passt" });
+    expect(good.textContent).toBe("Passt");
   });
 
   it("Lückentext: erst die verdeckte Vorderseite, dann nur die Rückseite", async () => {
     const files: StoredFile[] = [{ path: "L.md", sha: "l", text: "#flashcards/luecke\n\nDie Hauptstadt ist ==Berlin==.\n" }];
     renderApp(storeWith({ files }));
     await openDeck(/^luecke/);
-    await screen.findByText("Antwort zeigen");
+    await screen.findByText("Karte antippen");
     const karte = document.querySelector(".karte")!;
     expect(karte.textContent).toContain("[...]");
     expect(karte.textContent).not.toContain("Berlin");
-    fireEvent.click(screen.getByRole("button", { name: "Antwort zeigen" }));
+    fireEvent.click(screen.getByRole("button", { name: "Karte antippen" }));
     await waitFor(() => expect(document.querySelector(".karte")!.textContent).toContain("Berlin"));
     expect(document.querySelector(".karte")!.textContent).not.toContain("[...]");
     expect(document.querySelector(".karte hr")).toBeNull();
@@ -469,7 +471,7 @@ describe("Lernen", () => {
     renderApp(storeWith({ files }));
     await waitFor(() => expect(fake.engine.sync).toHaveBeenCalledTimes(1));
     await openDeck(/^callout/);
-    fireEvent.click(await screen.findByRole("button", { name: "Antwort zeigen" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Karte antippen" }));
     await waitFor(() => expect(document.querySelector(".karte details")).not.toBeNull());
     const details = document.querySelector(".karte details") as HTMLDetailsElement;
     details.open = true;
@@ -485,7 +487,7 @@ describe("Lernen", () => {
     // The background prefetch makes the first resolver, the session the second.
     await waitFor(() => expect(fake.resolvers[0]?.dispose).toHaveBeenCalled());
     await openDeck(/^bilder/);
-    await screen.findByText("Antwort zeigen");
+    await screen.findByText("Karte antippen");
     expect(fake.resolvers).toHaveLength(2);
     const session = fake.resolvers[1]!;
     await waitFor(() => expect(session).toHaveBeenCalledWith("a.png", "B/K.md"));
@@ -498,9 +500,9 @@ describe("Lernen", () => {
   it("nach Mitternacht endet die Sitzung und die Stapel werden neu gezählt", async () => {
     renderApp(storeWith());
     await openDeck(/^fach/);
-    fireEvent.click(await screen.findByRole("button", { name: "Antwort zeigen" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Karte antippen" }));
     clock.set("2026-12-18T00:05:00");
-    fireEvent.click(await screen.findByRole("button", { name: /^Good/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Gut/ }));
     expect(await screen.findByText(/Neuer Tag/)).toBeTruthy();
     const row = await screen.findByRole("button", { name: /^fach/ });
     // Frage B is in the queue now (due later), Frage A is new.
@@ -512,9 +514,137 @@ describe("Lernen", () => {
     renderApp(storeWith());
     expect(await screen.findByText(/Dein Plugin nutzt FSRS/)).toBeTruthy();
     await openDeck(/^fach/);
-    fireEvent.click(await screen.findByRole("button", { name: "Antwort zeigen" }));
-    const good = await screen.findByRole("button", { name: /^Good/ });
+    fireEvent.click(await screen.findByRole("button", { name: "Karte antippen" }));
+    const good = await screen.findByRole("button", { name: /^Gut/ });
     expect((good as HTMLButtonElement).disabled).toBe(true);
+  });
+});
+
+describe("Antippen und Wischen", () => {
+  const sheet = () => document.querySelector<HTMLElement>(".karten-blatt")!;
+  const stack = () => document.querySelector<HTMLElement>(".stapel")!;
+
+  /** One finger from (200, 300) by dx/dy. jsdom has no layout: the card is 0 px wide, so its width is set. */
+  function drag(dx: number, dy = 0, end: "touchEnd" | "touchCancel" | null = "touchEnd") {
+    Object.defineProperty(sheet(), "clientWidth", { configurable: true, value: 360 });
+    const at = (share: number) => ({ touches: [{ clientX: 200 + dx * share, clientY: 300 + dy * share }] });
+    fireEvent.touchStart(sheet(), at(0));
+    for (const share of [0.25, 0.5, 0.75, 1]) fireEvent.touchMove(sheet(), at(share));
+    if (end) fireEvent[end](sheet(), { touches: [] });
+  }
+
+  async function open(store: Store) {
+    renderApp(store);
+    await openDeck(/^fach/);
+    await screen.findByText("Frage B");
+  }
+  const enqueued = (store: Store) => (store.enqueue as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0] as PendingReview);
+
+  it("nach rechts wischen wertet Gut, genau einmal, und bringt die nächste Karte", async () => {
+    const store = storeWith();
+    await open(store);
+    fireEvent.click(sheet());
+    await screen.findByText("Antwort Frage B");
+    drag(200);
+    expect(stack().dataset.wisch).toBe("right");
+    // A button pressed while the card is still leaving must not rate a second time.
+    fireEvent.click(screen.getByRole("button", { name: /^Einfach/ }));
+    expect(await screen.findByText("Frage A")).toBeTruthy();
+    expect(screen.queryByText("Antwort Frage A")).toBeNull();
+    expect(sheet().style.transform).toBe("");
+    expect(stack().dataset.wisch).toBeUndefined();
+    const [swiped, ...more] = enqueued(store);
+    expect(more).toHaveLength(0);
+
+    // The same card rated with the button gives the same schedule.
+    cleanup();
+    const other = storeWith();
+    await open(other);
+    fireEvent.click(sheet());
+    fireEvent.click(await screen.findByRole("button", { name: /^Gut/ }));
+    await waitFor(() => expect(other.enqueue).toHaveBeenCalledTimes(1));
+    expect(swiped!.newSchedule).toEqual(enqueued(other)[0]!.newSchedule);
+  });
+
+  it("nach links wischen wertet Nochmal", async () => {
+    const store = storeWith();
+    await open(store);
+    fireEvent.click(sheet());
+    await screen.findByText("Antwort Frage B");
+    drag(-200);
+    expect(stack().dataset.wisch).toBe("left");
+    await waitFor(() => expect(store.enqueue).toHaveBeenCalledTimes(1));
+
+    cleanup();
+    const other = storeWith();
+    await open(other);
+    fireEvent.click(sheet());
+    fireEvent.click(await screen.findByRole("button", { name: /^Nochmal/ }));
+    await waitFor(() => expect(other.enqueue).toHaveBeenCalledTimes(1));
+    expect(enqueued(store)[0]!.newSchedule).toEqual(enqueued(other)[0]!.newSchedule);
+  });
+
+  it("wertet nicht: Vorderseite, senkrecht, abgebrochen", async () => {
+    const store = storeWith();
+    await open(store);
+    drag(200);
+    expect(stack().dataset.wisch).toBeUndefined();
+    expect(sheet().style.transform).toBe("");
+    fireEvent.click(sheet());
+    await screen.findByText("Antwort Frage B");
+    drag(10, 200);
+    drag(200, 0, "touchCancel");
+    await new Promise((r) => setTimeout(r, 300));
+    expect(store.enqueue).not.toHaveBeenCalled();
+    expect(screen.getByText("Antwort Frage B")).toBeTruthy();
+    expect(stack().dataset.wisch).toBeUndefined();
+  });
+
+  it("wertet nicht, wenn das Bewerten gesperrt ist", async () => {
+    fake.engine.sync.mockResolvedValue(ok({ writeBlocked: ["Gesperrt."] }));
+    const store = storeWith();
+    renderApp(store);
+    await screen.findByText("Gesperrt.");
+    await openDeck(/^fach/);
+    fireEvent.click(await screen.findByText("Frage B"));
+    await screen.findByText("Antwort Frage B");
+    drag(200);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(store.enqueue).not.toHaveBeenCalled();
+    expect(sheet().style.transform).toBe("");
+  });
+
+  it("„Zurück“ oder Wegschalten direkt nach dem Wischen verliert die Bewertung nicht", async () => {
+    for (const leave of [
+      () => fireEvent.click(screen.getByRole("button", { name: "Zurück" })),
+      () => {
+        visibility = "hidden";
+        document.dispatchEvent(new Event("visibilitychange"));
+        visibility = "visible";
+      },
+    ]) {
+      const store = storeWith();
+      await open(store);
+      fireEvent.click(sheet());
+      await screen.findByText("Antwort Frage B");
+      drag(200);
+      expect(store.enqueue).not.toHaveBeenCalled();
+      leave();
+      expect(store.enqueue).toHaveBeenCalledTimes(1);
+      await new Promise((r) => setTimeout(r, 300));
+      expect(store.enqueue).toHaveBeenCalledTimes(1);
+      cleanup();
+    }
+  });
+
+  it("Tippen auf Details klappt sie auf und wertet oder dreht nichts", async () => {
+    const text = "#flashcards/callout\n\nFrage?\n> [!tip]- Hinweis\n> mehr\n?\nKurz\n";
+    renderApp(storeWith({ files: [{ path: "C.md", sha: "c", text }] }));
+    await openDeck(/^callout/);
+    await waitFor(() => expect(document.querySelector(".karte summary")).not.toBeNull());
+    fireEvent.click(document.querySelector(".karte summary")!);
+    expect(screen.getByRole("button", { name: "Karte antippen" })).toBeTruthy();
+    expect(screen.queryByText("Kurz")).toBeNull();
   });
 });
 
@@ -577,8 +707,8 @@ describe("Synchronisieren", () => {
     renderApp(storeWith(), { uploadDelayMs: 30 });
     await waitFor(() => expect(fake.engine.sync).toHaveBeenCalledTimes(1));
     await openDeck(/^fach/);
-    fireEvent.click(await screen.findByRole("button", { name: "Antwort zeigen" }));
-    fireEvent.click(await screen.findByRole("button", { name: /^Good/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Karte antippen" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Gut/ }));
     await screen.findByText("Frage A");
     expect(fake.engine.upload).not.toHaveBeenCalled();
     await waitFor(() => expect(fake.engine.upload).toHaveBeenCalledTimes(1));

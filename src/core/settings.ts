@@ -42,7 +42,7 @@ export type SrSettings = {
 };
 
 /** The plugin's DEFAULT_SETTINGS, restricted to the fields of SrSettings. Button texts use the English locale. */
-const DEFAULT_SETTINGS: SrSettings = {
+export const DEFAULT_SETTINGS: SrSettings = {
   flashcardTags: ["#flashcards"],
   flashcardTagsToIgnore: [],
   convertFoldersToDecks: false,
