@@ -19,7 +19,7 @@ function csp(): Plugin {
 }
 
 // Light background from src/ui/app.css (--hintergrund); the dark one is set in index.html.
-const HELL = "#f2f2f7";
+const HELL = "#ffffff";
 
 export default defineConfig(({ mode }) => {
   // GitHub Pages serves the app under a sub-path; VITE_BASE overrides it (env or .env file).

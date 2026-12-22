@@ -1,10 +1,7 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/preact";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/preact";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Clock } from "../core/clock";
-import { parseNote } from "../core/parser";
-import { buildDeckTree } from "../core/session";
-import { parseSettings } from "../core/settings";
 import type { PendingReview } from "../core/writer";
 import { createMemoryStore } from "../dev/memory";
 import { GitHubError, type GitHub } from "../sync/github";
@@ -34,6 +31,7 @@ const card = (front: string, schedule?: string) =>
   `${front}::Antwort ${front}` + (schedule ? `\n<!--SR:${schedule}-->` : "");
 const note = (deck: string, ...cards: string[]) => `#flashcards/${deck}\n\n${cards.join("\n\n")}\n`;
 
+/** Two groups by tag (no subject folder, no exam date): only due cards are planned. */
 const FILES: StoredFile[] = [
   { path: "Fach/Karten.md", sha: "a", text: note("fach", card("Frage A"), card("Frage B", "!2026-12-10,3,250")) },
   { path: "Andere/Karten.md", sha: "b", text: note("andere", card("Frage C", "!2026-12-30,3,250"), card("Frage D")) },
@@ -105,7 +103,7 @@ function storeWith(over: { config?: Config | null; files?: StoredFile[]; queue?:
 let clock: TestClock;
 let fake: Fake;
 
-function renderApp(store: Store, extra: { standalone?: boolean; uploadDelayMs?: number } = {}) {
+function renderApp(store: Store, extra: { standalone?: boolean; uploadDelayMs?: number; rng?: () => number } = {}) {
   return render(
     <App
       store={store}
@@ -113,7 +111,7 @@ function renderApp(store: Store, extra: { standalone?: boolean; uploadDelayMs?: 
       clock={clock}
       standalone={extra.standalone ?? true}
       uploadDelayMs={extra.uploadDelayMs ?? 20}
-      rng={() => 0}
+      rng={extra.rng ?? (() => 0)}
     />,
   );
 }
@@ -131,6 +129,21 @@ function queuedReview(path: string, questionText: string, over: Partial<PendingR
     ...over,
   };
 }
+
+/** The home screen is shown. */
+const onHome = () => screen.findByRole("heading", { name: "Heute" });
+
+async function openSettings() {
+  await onHome();
+  fireEvent.click(screen.getByRole("button", { name: "Abgleich und Einstellungen" }));
+  await waitFor(() => expect(document.querySelector(".blatt-ebene.offen")).not.toBeNull());
+}
+/** Syncs through the settings sheet. */
+async function syncNow() {
+  await openSettings();
+  fireEvent.click(await screen.findByRole("button", { name: "Jetzt abgleichen" }));
+}
+const sheetStatus = () => document.querySelector(".blatt h2")!.textContent;
 
 let visibility: DocumentVisibilityState = "visible";
 
@@ -238,7 +251,7 @@ describe("Einrichtung", () => {
     expect(persist).toHaveBeenCalled();
 
     finish(ok({ downloadedFiles: 2 }));
-    expect(await screen.findByText("Alle")).toBeTruthy();
+    await onHome();
   });
 });
 
@@ -246,7 +259,8 @@ describe("Anderes Repo", () => {
   const queue = [queuedReview("Fach/Karten.md", "Frage B::Antwort Frage B")];
 
   async function changeTo(repo: string) {
-    fireEvent.click(await screen.findByRole("button", { name: "Zugang ändern" }));
+    await openSettings();
+    fireEvent.click(screen.getByRole("button", { name: "Zugang ändern" }));
     fireEvent.input(await screen.findByLabelText("Repo"), { target: { value: repo } });
     fireEvent.input(screen.getByLabelText("Zugangsschlüssel"), { target: { value: "neu" } });
     fireEvent.click(screen.getByRole("button", { name: "Verbinden" }));
@@ -270,7 +284,7 @@ describe("Anderes Repo", () => {
     expect(await store.queue()).toHaveLength(0);
     expect((await store.meta()).inflight).toBeUndefined();
     expect((await store.getConfig())!.repo.repo).toBe("anderes");
-    expect(await screen.findByRole("button", { name: /^Alle/ })).toBeTruthy();
+    await onHome();
   });
 
   it("schlägt das Prüfen fehl, bleibt die Warteschlange", async () => {
@@ -310,39 +324,128 @@ describe("Start", () => {
   });
 });
 
-describe("Stapel", () => {
-  it("zeigen die Zahlen aus buildDeckTree und die Zeile „Alle“", async () => {
-    renderApp(storeWith());
-    const s = parseSettings("{}").settings;
-    const tree = buildDeckTree(
-      FILES.map((f) => parseNote(f.path, f.text, s)),
-      TODAY,
-    );
-    const top = tree[0]!;
-    expect(top.name).toBe("flashcards");
-    const row = await screen.findByRole("button", { name: new RegExp(`^${top.name}`) });
-    expect(row.textContent).toContain(`${top.due} fällig · ${top.new} neu`);
-    for (const child of top.children) {
-      const childRow = screen.getByRole("button", { name: new RegExp(`^${child.name}`) });
-      expect(childRow.textContent).toContain(`${child.due} fällig · ${child.new} neu`);
+const row = (name: RegExp) => screen.findByRole("button", { name });
+/** Opens a subject, then one of its chapters (every test file has one, named like the file). */
+async function openChapter(subject: RegExp, chapter = /^Karten/) {
+  fireEvent.click(await row(subject));
+  fireEvent.click(await row(chapter));
+  await screen.findByRole("button", { name: "Antwort zeigen" });
+}
+const reveal = async () => fireEvent.click(await screen.findByRole("button", { name: "Antwort zeigen" }));
+const rate = async (name: RegExp) => fireEvent.click(await screen.findByRole("button", { name }));
+const enqueued = (store: Store) => (store.enqueue as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0] as PendingReview);
+
+describe("Heute", () => {
+  /** Seventeen days to the exam: ten without the last week, so 20 new cards make 2 a day. */
+  const SUBJECT = "Fächer/Physik";
+  const cards = (n: number) => Array.from({ length: n }, (_, i) => card(`Neu ${i + 1}`));
+  const physics: StoredFile[] = [
+    { path: `${SUBJECT}/01 Kraft.md`, sha: "p", text: note("physik/01-kraft", card("Alt", "!2026-12-10,3,250"), ...cards(20)) },
+    { path: "Archiv/Chemie/01 Stoffe.md", sha: "c", text: note("chemie/01-stoffe", card("Säure", "!2026-12-10,3,250")) },
+  ];
+  const overviews: Meta["overviews"] = {
+    [`${SUBJECT}/_Übersicht.md`]: { sha: "o", exam: "2027-01-03", short: "Physik", title: "Technische Physik" },
+  };
+
+  it("zeigt je Fach Termin, fällige und neue Karten; der Knopf zählt beide, das Archiv steht für sich", async () => {
+    renderApp(storeWith({ files: physics, meta: { overviews } }));
+    expect((await row(/^Physik/)).textContent).toBe("PhysikPrüfung in 17 Tagen1 fällig+ 2 neue");
+    expect(screen.getByRole("button", { name: "3 Karten lernen" })).toBeTruthy();
+    expect(screen.queryByText(/Säure|1 Karte lernen/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^Archiv/ }));
+    fireEvent.click(await row(/^Chemie/));
+    expect(await screen.findByRole("button", { name: "1 Karte lernen" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Zurück" }));
+    expect(await screen.findByRole("heading", { name: "Archiv" })).toBeTruthy();
+  });
+
+  it("der Schalter nimmt das Archiv in die Tagesmenge auf und bleibt gespeichert", async () => {
+    const store = storeWith({ files: physics, meta: { overviews } });
+    renderApp(store);
+    await openSettings();
+    fireEvent.click(screen.getByRole("switch", { name: "Fächer im Archiv mitlernen" }));
+    expect(await screen.findByRole("button", { name: "4 Karten lernen" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Archiv/ })).toBeNull();
+    expect(await row(/^Chemie/)).toBeTruthy();
+    await waitFor(async () => expect((await store.meta()).includeArchive).toBe(true));
+  });
+
+  it("das Fach zeigt vollen Namen, Termin und Kapitel; ein Kapitel lernt alle fälligen, dann alle neuen", async () => {
+    renderApp(storeWith({ files: physics, meta: { overviews } }));
+    fireEvent.click(await row(/^Physik/));
+    expect(await screen.findByRole("heading", { name: "Technische Physik" })).toBeTruthy();
+    expect(screen.getByText("Prüfung am 3. Januar, in 17 Tagen")).toBeTruthy();
+    const chapter = screen.getByRole("button", { name: /^Kraft/ });
+    expect(chapter.textContent).toBe("Kraft1 fällig20 neu");
+    fireEvent.click(chapter);
+    expect(await screen.findByText("Alt")).toBeTruthy();
+    expect(screen.getByText("1 / 21")).toBeTruthy();
+  });
+
+  it("nach der Tagesmenge: „Fertig für heute“, eine Zusatzrunde auf Wunsch, und die Zahlen bleiben nach einem Neustart", async () => {
+    const store = storeWith({ files: physics, meta: { overviews } });
+    const { unmount } = renderApp(store);
+    fireEvent.click(await screen.findByRole("button", { name: "3 Karten lernen" }));
+    for (const front of ["Alt", "Neu 1", "Neu 2"]) {
+      await screen.findByText(front);
+      await reveal();
+      await rate(/^Gut/);
     }
-    const all = screen.getByRole("button", { name: /^Alle/ });
-    expect(all.textContent).toContain("1 fällig · 2 neu");
+    expect(await screen.findByRole("heading", { name: "Fertig für heute" })).toBeTruthy();
+    expect(screen.getByText("3 Karten gelernt. Das war deine Tagesmenge.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Weitere neue Karten" }));
+    await screen.findByText("Neu 3");
+    expect(screen.getByText("1 / 2")).toBeTruthy();
+    unmount();
+
+    renderApp(store);
+    expect(await screen.findByText("Fertig für heute")).toBeTruthy();
+    expect((await row(/^Physik/)).textContent).toContain("nichts offen");
+    expect(screen.getByRole("button", { name: "Weitere neue Karten" })).toBeTruthy();
   });
 
-  it("erinnern unten daran, vor dem Lernen am Mac zu pullen", async () => {
+  it("nach einem Kapitel nennt der Abschluss, was heute noch offen ist", async () => {
     renderApp(storeWith());
-    expect(await screen.findByText("Vor dem Lernen am Mac in Obsidian Pull ausführen.")).toBeTruthy();
+    await openChapter(/^Andere/);
+    await reveal();
+    await rate(/^Gut/);
+    expect(await screen.findByRole("heading", { name: "Karten geschafft" })).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: "Weiter mit der letzten Karte" }));
+    expect(await screen.findByText("Frage B")).toBeTruthy();
   });
 
-  it("rechnen die Warteschlange ein (noch nicht hochgeladene Bewertungen überleben einen Neustart)", async () => {
+  it("vor dem ersten Abgleich gelernte Karten zählen nach dem Abgleich mit", async () => {
+    fake.engine.sync.mockResolvedValue(ok({ error: new GitHubError("x", 0, "network") }));
+    const store = storeWith({ files: physics, meta: { overviews } });
+    renderApp(store);
+    fireEvent.click(await screen.findByRole("button", { name: "3 Karten lernen" }));
+    for (let i = 0; i < 2; i++) {
+      await reveal();
+      await rate(/^Gut/);
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Sitzung beenden" }));
+    expect(await screen.findByRole("button", { name: "1 Karte lernen" })).toBeTruthy();
+    expect((await store.meta()).dayStart).toMatchObject({ day: TODAY, synced: false });
+    fake.engine.sync.mockResolvedValue(ok());
+    await syncNow();
+    await waitFor(async () => expect((await store.meta()).dayStart).toMatchObject({ day: TODAY, synced: true, rated: [] }));
+    expect((await store.meta()).dayStart!.fresh.Physik).toHaveLength(20);
+    expect(screen.getByRole("button", { name: "1 Karte lernen" })).toBeTruthy();
+  });
+
+  it("erinnert in den Einstellungen daran, vor dem Lernen am Mac zu pullen", async () => {
+    renderApp(storeWith());
+    await openSettings();
+    expect(screen.getByText("Vor dem Lernen am Mac in Obsidian Pull ausführen.")).toBeTruthy();
+  });
+
+  it("rechnet die Warteschlange ein (noch nicht hochgeladene Bewertungen überleben einen Neustart)", async () => {
     const queue = [queuedReview("Fach/Karten.md", "Frage B::Antwort Frage B", { seenComment: "<!--SR:!2026-12-10,3,250-->" })];
     renderApp(storeWith({ queue }));
-    const row = await screen.findByRole("button", { name: /^fach/ });
-    expect(row.textContent).toContain("0 fällig · 1 neu");
+    expect((await row(/^Fach/)).textContent).not.toContain("fällig");
   });
 
-  it("zeigen bei falschem Algorithmus die Warnung des Plugins", async () => {
+  it("zeigt bei falschem Algorithmus die Warnung des Plugins", async () => {
     const meta: Meta = { settingsJson: JSON.stringify({ settings: { algorithm: "FSRS" } }) };
     renderApp(storeWith({ meta }));
     expect(
@@ -351,77 +454,100 @@ describe("Stapel", () => {
   });
 });
 
-async function openDeck(name: RegExp) {
-  fireEvent.click(await screen.findByRole("button", { name }));
+/** One file, one group: opens its only chapter. */
+async function learnFile(text: string, meta: Meta = {}, extra: Parameters<typeof renderApp>[1] = {}) {
+  const store = storeWith({ meta, files: [{ path: "Meine Notiz.md", sha: "k", text }] });
+  renderApp(store, extra);
+  await openChapter(/^Probe/, /^Meine Notiz/);
+  return store;
 }
+const karte = () => document.querySelector(".karte")!;
 
 describe("Lernen", () => {
-  it("Antwort zeigen → Antwort sichtbar → Good → genau ein enqueue → nächste Karte", async () => {
+  it("Antwort zeigen → Antwort unter der Frage → Gut → genau ein enqueue → nächste Karte", async () => {
     const store = storeWith();
     renderApp(store);
-    await openDeck(/^fach/);
+    await openChapter(/^Fach/);
 
     // Due cards come before new ones.
     expect(await screen.findByText("Frage B")).toBeTruthy();
-    expect(screen.getByText("Noch 1 fällig · 1 neu")).toBeTruthy();
+    expect(screen.getByText("1 / 2")).toBeTruthy();
     expect(screen.queryByText("Antwort Frage B")).toBeNull();
-    expect(screen.queryByRole("button", { name: /^Good/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Gut/ })).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Antwort zeigen" }));
+    await reveal();
     expect(await screen.findByText("Antwort Frage B")).toBeTruthy();
-    // Basic card: front, separator, back.
-    expect(document.querySelector(".karte hr")).not.toBeNull();
-    const labels = screen.getAllByRole("button", { name: /^(Again|Hard|Good|Easy)/ }).map((b) => b.textContent);
-    expect(labels.map((l) => l!.replace(/\d.*$/, ""))).toEqual(["Again", "Hard", "Good", "Easy"]);
+    expect(screen.getByText("Frage B")).toBeTruthy();
+    const names = [...document.querySelectorAll(".bewerten-text")].map((el) => el.textContent);
+    expect(names).toEqual(["Nochmal", "Schwer", "Gut", "Einfach"]);
 
-    fireEvent.click(screen.getByRole("button", { name: /^Good/ }));
+    await rate(/^Gut/);
     expect(await screen.findByText("Frage A")).toBeTruthy();
     expect(store.enqueue).toHaveBeenCalledTimes(1);
-    const review = (store.enqueue as ReturnType<typeof vi.fn>).mock.calls[0]![0] as PendingReview;
-    expect(review.path).toBe("Fach/Karten.md");
-    expect(review.questionText).toBe("Frage B::Antwort Frage B");
-    expect(screen.getByText("Noch 0 fällig · 1 neu")).toBeTruthy();
+    expect(enqueued(store)[0]).toMatchObject({ path: "Fach/Karten.md", questionText: "Frage B::Antwort Frage B" });
+    expect(screen.getByText("2 / 2")).toBeTruthy();
+  });
+
+  it("ein Tipp auf die Karte deckt auf, ein Tipp auf die aufgedeckte ändert nichts", async () => {
+    await learnFile(note("probe", card("Frage")));
+    fireEvent.click(karte());
+    expect(await screen.findByText("Antwort Frage")).toBeTruthy();
+    fireEvent.click(karte());
+    expect(screen.getByText("Antwort Frage")).toBeTruthy();
   });
 
   it("Bewertungsknöpfe nennen das Intervall in Worten", async () => {
-    renderApp(storeWith({ files: [{ path: "N.md", sha: "n", text: note("neu", card("Neue Frage")) }] }));
-    await openDeck(/^neu/);
-    fireEvent.click(await screen.findByRole("button", { name: "Antwort zeigen" }));
-    expect(await screen.findByRole("button", { name: "Again, 1 Minute" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Hard, 1 Tag" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Good, 3 Tage" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Easy, 4 Tage" })).toBeTruthy();
+    await learnFile(note("probe", card("Neue Frage")));
+    await reveal();
+    for (const name of ["Nochmal, 1 Minute", "Schwer, 1 Tag", "Gut, 3 Tage", "Einfach, 4 Tage"]) {
+      expect(await screen.findByRole("button", { name })).toBeTruthy();
+    }
   });
 
-  it("der Fokus geht nach „Antwort zeigen“ und nach dem Bewerten auf die Karte, am Ende auf „Zurück“", async () => {
+  it("eigene Knopftexte haben Vorrang; ohne showIntervalInReviewButtons keine Intervalle", async () => {
+    await learnFile(note("probe", card("Frage")), {
+      settingsJson: JSON.stringify({ settings: { showIntervalInReviewButtons: false, flashcardGoodText: "Passt" } }),
+    });
+    await reveal();
+    expect((await screen.findByRole("button", { name: "Passt" })).textContent).toBe("Passt");
+    expect(screen.getByRole("button", { name: "Schwer" }).textContent).toBe("Schwer");
+  });
+
+  it("der Fokus geht nach „Antwort zeigen“ und nach dem Bewerten auf die Karte, am Ende auf die Überschrift", async () => {
     renderApp(storeWith());
-    await openDeck(/^fach/);
-    fireEvent.click(await screen.findByRole("button", { name: "Antwort zeigen" }));
-    await waitFor(() => expect(document.activeElement?.classList.contains("karten-blatt")).toBe(true));
+    await openChapter(/^Fach/);
+    const onCard = () => waitFor(() => expect(document.activeElement?.classList.contains("karten-blatt")).toBe(true));
+    await reveal();
+    await onCard();
     (document.activeElement as HTMLElement).blur();
-    fireEvent.click(screen.getByRole("button", { name: /^Good/ }));
+    await rate(/^Gut/);
     await screen.findByText("Frage A");
-    await waitFor(() => expect(document.activeElement?.classList.contains("karten-blatt")).toBe(true));
-    fireEvent.click(screen.getByRole("button", { name: "Antwort zeigen" }));
-    fireEvent.click(await screen.findByRole("button", { name: /^Good/ }));
-    const done = await screen.findByRole("button", { name: "Zurück zu den Stapeln" });
+    await onCard();
+    await reveal();
+    await rate(/^Gut/);
+    const done = await screen.findByRole("heading", { level: 1 });
     await waitFor(() => expect(document.activeElement).toBe(done));
   });
 
-  it("zeigt über der Karte den Kontext wie das Plugin (Notiz > Überschriften)", async () => {
-    const text = "#flashcards/kontext\n\n# Kapitel\n## [[Ziel|Alias]]\n\nFrage K::Antwort K\n";
-    renderApp(storeWith({ files: [{ path: "Ordner/Meine Notiz.md", sha: "k", text }] }));
-    await openDeck(/^kontext/);
+  it("zeigt nach dem Aufdecken, woher die Karte ist; der Name der Notiz steht nicht doppelt", async () => {
+    await learnFile("#flashcards/probe\n\n# Meine Notiz\n## Kapitel\n### [[Ziel|Alias]]\n\nFrage K::Antwort K\n");
+    expect(document.querySelector(".karten-kontext")).toBeNull();
+    await reveal();
     expect(await screen.findByText("Meine Notiz > Kapitel > Alias")).toBeTruthy();
   });
 
   it("zeigt keinen Kontext ohne showContextInCards", async () => {
-    const meta: Meta = { settingsJson: JSON.stringify({ settings: { showContextInCards: false } }) };
-    const text = "#flashcards/kontext\n\n# Kapitel\n\nFrage K::Antwort K\n";
-    renderApp(storeWith({ meta, files: [{ path: "Meine Notiz.md", sha: "k", text }] }));
-    await openDeck(/^kontext/);
-    await screen.findByText("Frage K");
+    await learnFile(note("probe", card("Frage")), { settingsJson: JSON.stringify({ settings: { showContextInCards: false } }) });
+    await reveal();
+    await screen.findByText("Antwort Frage");
     expect(document.querySelector(".karten-kontext")).toBeNull();
+  });
+
+  it("färbt die Schlüsselbegriffe der Antwort, nicht die der Frage", async () => {
+    await learnFile("#flashcards/probe\n\nWas ist **das**?::Ein **Haus** mit **Dach**\n");
+    await reveal();
+    await screen.findByText("Haus");
+    expect([...karte().querySelectorAll("strong")].map((el) => el.className)).toEqual(["", "begriff-1", "begriff-2"]);
   });
 
   it("schlägt das Speichern einer Bewertung fehl, endet die Sitzung mit Hinweis", async () => {
@@ -431,105 +557,392 @@ describe("Lernen", () => {
       throw new Error("voll");
     });
     renderApp(store);
-    await openDeck(/^fach/);
-    fireEvent.click(await screen.findByRole("button", { name: "Antwort zeigen" }));
-    fireEvent.click(await screen.findByRole("button", { name: /^Good/ }));
+    await openChapter(/^Fach/);
+    await reveal();
+    await rate(/^Gut/);
     expect(await screen.findByText(/Bewertung konnte auf diesem Gerät nicht gespeichert werden/)).toBeTruthy();
-    expect(await screen.findByRole("button", { name: /^Alle/ })).toBeTruthy();
+    await onHome();
     expect(screen.queryByRole("button", { name: "Antwort zeigen" })).toBeNull();
   });
 
-  it("zeigt Intervalle unter den Knöpfen nur mit showIntervalInReviewButtons", async () => {
-    const meta: Meta = { settingsJson: JSON.stringify({ settings: { showIntervalInReviewButtons: false, flashcardGoodText: "Gut" } }) };
-    renderApp(storeWith({ meta }));
-    await openDeck(/^fach/);
-    fireEvent.click(await screen.findByRole("button", { name: "Antwort zeigen" }));
-    const good = await screen.findByRole("button", { name: "Gut" });
-    expect(good.textContent).toBe("Gut");
+  it("Lückentext: erst die verdeckte Vorderseite, dann nur der ganze Text mit blauer Lücke", async () => {
+    await learnFile("#flashcards/probe\n\nDie Hauptstadt ist ==Berlin==.\n");
+    expect(karte().textContent).toContain("[...]");
+    expect(karte().textContent).not.toContain("Berlin");
+    await reveal();
+    await waitFor(() => expect(karte().querySelector(".cloze")?.className).toBe("cloze begriff-1"));
+    expect(karte().querySelector(".frage")!.textContent!.trim()).toBe("Die Hauptstadt ist Berlin.");
+    expect(document.querySelector(".antwort")).toBeNull();
   });
 
-  it("Lückentext: erst die verdeckte Vorderseite, dann nur die Rückseite", async () => {
-    const files: StoredFile[] = [{ path: "L.md", sha: "l", text: "#flashcards/luecke\n\nDie Hauptstadt ist ==Berlin==.\n" }];
-    renderApp(storeWith({ files }));
-    await openDeck(/^luecke/);
-    await screen.findByText("Antwort zeigen");
-    const karte = document.querySelector(".karte")!;
-    expect(karte.textContent).toContain("[...]");
-    expect(karte.textContent).not.toContain("Berlin");
-    fireEvent.click(screen.getByRole("button", { name: "Antwort zeigen" }));
-    await waitFor(() => expect(document.querySelector(".karte")!.textContent).toContain("Berlin"));
-    expect(document.querySelector(".karte")!.textContent).not.toContain("[...]");
-    expect(document.querySelector(".karte hr")).toBeNull();
-  });
-
-  it("eine Sync-Anzeige zeichnet die Karte nicht neu (geöffnete Callouts bleiben offen)", async () => {
-    const files: StoredFile[] = [
-      { path: "C.md", sha: "c", text: "#flashcards/callout\n\nFrage?\n?\nKurz\n> [!abstract]- Details\n> mehr\n" },
-    ];
-    renderApp(storeWith({ files }));
+  it("ein Sync zeichnet die Karte nicht neu (geöffnete Callouts bleiben offen)", async () => {
+    await learnFile("#flashcards/probe\n\nFrage?\n?\nKurz\n> [!abstract]- Details\n> mehr\n");
     await waitFor(() => expect(fake.engine.sync).toHaveBeenCalledTimes(1));
-    await openDeck(/^callout/);
-    fireEvent.click(await screen.findByRole("button", { name: "Antwort zeigen" }));
+    await reveal();
     await waitFor(() => expect(document.querySelector(".karte details")).not.toBeNull());
     const details = document.querySelector(".karte details") as HTMLDetailsElement;
     details.open = true;
-    fireEvent.click(screen.getByRole("button", { name: /alles hochgeladen/ }));
+    window.dispatchEvent(new Event("online"));
     await waitFor(() => expect(fake.engine.sync).toHaveBeenCalledTimes(2));
-    await screen.findByRole("button", { name: /alles hochgeladen/ });
+    await new Promise((r) => setTimeout(r, 20));
     expect(document.querySelector(".karte details")).toBe(details);
     expect(details.open).toBe(true);
   });
 
-  it("„Zurück“ führt zu den Stapeln und gibt die Bilder frei", async () => {
+  it("„Sitzung beenden“ führt dorthin zurück, wo sie begann, und gibt die Bilder frei", async () => {
     renderApp(storeWith({ files: [{ path: "B/K.md", sha: "k", text: "#flashcards/bilder\n\nBild ![[a.png]]::Antwort\n" }] }));
     // The background prefetch makes the first resolver, the session the second.
     await waitFor(() => expect(fake.resolvers[0]?.dispose).toHaveBeenCalled());
-    await openDeck(/^bilder/);
-    await screen.findByText("Antwort zeigen");
+    await openChapter(/^Bilder/, /^K/);
     expect(fake.resolvers).toHaveLength(2);
     const session = fake.resolvers[1]!;
     await waitFor(() => expect(session).toHaveBeenCalledWith("a.png", "B/K.md"));
     expect(session.dispose).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: /Zurück/ }));
-    expect(await screen.findByRole("button", { name: /^Alle/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Sitzung beenden" }));
+    expect(await screen.findByRole("heading", { name: "Bilder" })).toBeTruthy();
     expect(session.dispose).toHaveBeenCalledTimes(1);
   });
 
-  it("nach Mitternacht endet die Sitzung und die Stapel werden neu gezählt", async () => {
+  it("nach Mitternacht endet die Sitzung und die Karten werden neu gezählt", async () => {
     renderApp(storeWith());
-    await openDeck(/^fach/);
-    fireEvent.click(await screen.findByRole("button", { name: "Antwort zeigen" }));
+    await openChapter(/^Fach/);
+    await reveal();
     clock.set("2026-12-18T00:05:00");
-    fireEvent.click(await screen.findByRole("button", { name: /^Good/ }));
+    await rate(/^Gut/);
     expect(await screen.findByText(/Neuer Tag/)).toBeTruthy();
-    const row = await screen.findByRole("button", { name: /^fach/ });
     // Frage B is in the queue now (due later), Frage A is new.
-    expect(row.textContent).toContain("0 fällig · 1 neu");
+    expect((await row(/^Fach/)).textContent).not.toContain("fällig");
+  });
+
+  it("während die Sitzung endet, bewertet ein weiterer Tipp nichts mehr", async () => {
+    const store = storeWith();
+    renderApp(store);
+    await openChapter(/^Fach/);
+    await reveal();
+    const good = await screen.findByRole("button", { name: /^Gut/ });
+    // The start screen waits for the new count.
+    let count!: () => void;
+    const counted = new Promise<void>((r) => (count = r));
+    const files = store.files;
+    store.files = async () => {
+      await counted;
+      return files();
+    };
+    clock.set("2026-12-18T00:00:05");
+    fireEvent.click(good);
+    fireEvent.click(good);
+    fireEvent.click(screen.getByRole("button", { name: "Sitzung beenden" }));
+    await new Promise((r) => setTimeout(r, 20));
+    count();
+    await onHome();
+    expect(enqueued(store).map((r) => r.questionText)).toEqual(["Frage B::Antwort Frage B"]);
+    expect(screen.getAllByText(/Neuer Tag/)).toHaveLength(1);
   });
 
   it("sperrt das Bewerten bei writeBlocked", async () => {
     fake.engine.sync.mockResolvedValue(ok({ writeBlocked: ["Dein Plugin nutzt FSRS. Die App unterstützt nur SM-2-OSR und schreibt keinen Lernstand."] }));
     renderApp(storeWith());
     expect(await screen.findByText(/Dein Plugin nutzt FSRS/)).toBeTruthy();
-    await openDeck(/^fach/);
-    fireEvent.click(await screen.findByRole("button", { name: "Antwort zeigen" }));
-    const good = await screen.findByRole("button", { name: /^Good/ });
+    await openChapter(/^Fach/);
+    await reveal();
+    const good = await screen.findByRole("button", { name: /^Gut/ });
     expect((good as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(/Bewerten ist gesperrt/)).toBeTruthy();
+  });
+});
+
+describe("Letzte Karte zurückholen", () => {
+  const undoButton = () => screen.getByRole("button", { name: "Letzte Karte zurückholen" }) as HTMLButtonElement;
+
+  it("löscht die Bewertung, zeigt die Karte aufgedeckt, und die neue Bewertung ist die einzige", async () => {
+    const store = storeWith();
+    renderApp(store);
+    await openChapter(/^Fach/);
+    expect(undoButton().disabled).toBe(true);
+    await reveal();
+    await rate(/^Einfach/);
+    await screen.findByText("Frage A");
+    fireEvent.click(undoButton());
+    expect(await screen.findByText("Antwort Frage B")).toBeTruthy();
+    expect(screen.getByText("1 / 2")).toBeTruthy();
+    expect(undoButton().disabled).toBe(true);
+    await waitFor(async () => expect(await store.queue()).toEqual([]));
+    await rate(/^Schwer/);
+    await waitFor(async () => expect(await store.queue()).toHaveLength(1));
+    const [first, second] = enqueued(store);
+    expect((await store.queue())[0]!.id).toBe(second!.id);
+    expect(second!.seenComment).toBe(first!.seenComment);
+  });
+
+  it("hält nur die letzte Bewertung zurück und gibt sie beim Verlassen frei", async () => {
+    const store = storeWith();
+    renderApp(store, { uploadDelayMs: 5 });
+    await openChapter(/^Fach/);
+    await reveal();
+    await rate(/^Gut/);
+    await waitFor(() => expect(fake.engine.upload).toHaveBeenCalled());
+    const held = fake.engine.upload.mock.calls[0]![0] as () => ReadonlySet<string>;
+    const [first] = enqueued(store);
+    expect([...held()]).toEqual([first!.id]);
+    await reveal();
+    await rate(/^Gut/);
+    await waitFor(() => expect(store.enqueue).toHaveBeenCalledTimes(2));
+    expect([...held()]).toEqual([enqueued(store)[1]!.id]);
+    // Even the last card can be taken back from the final screen.
+    await screen.findByRole("heading", { level: 1 });
+    expect(undoButton().disabled).toBe(false);
+    const uploads = fake.engine.upload.mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: "Sitzung beenden" }));
+    await waitFor(() => expect(fake.engine.upload.mock.calls.length).toBeGreaterThan(uploads));
+    expect([...held()]).toEqual([]);
+  });
+
+  it("liegt die App im Hintergrund, geht die Bewertung hoch und bleibt gültig", async () => {
+    renderApp(storeWith(), { uploadDelayMs: 10_000 });
+    await openChapter(/^Fach/);
+    await reveal();
+    await rate(/^Gut/);
+    await screen.findByText("Frage A");
+    visibility = "hidden";
+    document.dispatchEvent(new Event("visibilitychange"));
+    await waitFor(() => expect(fake.engine.upload).toHaveBeenCalledTimes(1));
+    expect([...(fake.engine.upload.mock.calls[0]![0] as () => ReadonlySet<string>)()]).toEqual([]);
+    await waitFor(() => expect(undoButton().disabled).toBe(true));
+  });
+
+  it("eine zurückgeholte Bewertung geht nie hoch, auch wenn das Löschen noch läuft", async () => {
+    const store = storeWith();
+    store.removeFromQueue = vi.fn(() => new Promise<void>(() => undefined));
+    renderApp(store, { uploadDelayMs: 5 });
+    await openChapter(/^Fach/);
+    await reveal();
+    await rate(/^Gut/);
+    await screen.findByText("Frage A");
+    await waitFor(() => expect(fake.engine.upload).toHaveBeenCalled());
+    const held = fake.engine.upload.mock.calls[0]![0] as () => ReadonlySet<string>;
+    fireEvent.click(undoButton());
+    await screen.findByText("Antwort Frage B");
+    await rate(/^Gut/);
+    expect(held().has(enqueued(store)[0]!.id)).toBe(true);
+    expect(held().size).toBe(2);
+  });
+});
+
+describe("Quizkarten", () => {
+  const CHOICE = "#flashcards/probe\n\nWas ist rot?\nA) Gras\nB) Tomate\nC) Himmel\n?\n**B** Tomate\n„Rot wie eine Tomate“ [[Ordner/Notiz|Notiz]], S. 4\n";
+  const options = () => [...document.querySelectorAll(".wahl-zeile")].map((el) => el.textContent!.trim());
+  const option = (name: RegExp) => screen.getByRole("button", { name });
+
+  it("die Möglichkeiten stehen gemischt, die Buchstaben folgen dem Platz", async () => {
+    await learnFile(CHOICE, {}, { rng: () => 0 });
+    expect(options()).toEqual(["ATomate", "BHimmel", "CGras"]);
+    cleanup();
+    await learnFile(CHOICE, {}, { rng: () => 0.99 });
+    expect(options()).toEqual(["AGras", "BTomate", "CHimmel"]);
+  });
+
+  it("beim nächsten Zeigen derselben Karte wird neu gemischt, beim Aufdecken und Zurückholen nicht", async () => {
+    let value = 0;
+    const store = await learnFile(CHOICE, {}, { rng: () => value });
+    fireEvent.click(option(/Tomate/));
+    expect(options().map((o) => o!.slice(0, 5))).toEqual(["ATomat".slice(0, 5), "BHimm", "CGras"]);
+    value = 0.99;
+    await rate(/^Nochmal/);
+    await waitFor(() => expect(options()).toEqual(["AGras", "BTomate", "CHimmel"]));
+    fireEvent.click(screen.getByRole("button", { name: "Letzte Karte zurückholen" }));
+    await waitFor(() => expect(options()[0]).toContain("ATomate"));
+    // The vault text is what it was.
+    expect(enqueued(store)[0]!.questionText).toContain("A) Gras\nB) Tomate\nC) Himmel");
+  });
+
+  it("richtig getippt: aufgedeckt, Haken, „Gut“ vorgeschlagen; vom Zitat bleibt die Seite", async () => {
+    await learnFile(CHOICE);
+    fireEvent.click(option(/Tomate/));
+    expect(await screen.findByText("richtig, deine Wahl")).toBeTruthy();
+    expect(document.querySelector(".vorschlag")!.textContent).toContain("Gut");
+    expect(document.querySelector(".zitat")!.textContent!.trim()).toBe("„Rot wie eine Tomate“ S.\u00a04");
+  });
+
+  it("falsch getippt: Kreuz, die richtige grün, „Nochmal“ vorgeschlagen; bewertet wird erst mit dem Knopf", async () => {
+    const store = await learnFile(CHOICE);
+    fireEvent.click(option(/Gras/));
+    expect(await screen.findByText("falsch, deine Wahl")).toBeTruthy();
+    expect(screen.getByText("richtig").closest("li")!.textContent).toContain("Tomate");
+    expect(document.querySelector(".vorschlag")!.textContent).toContain("Nochmal");
+    expect(store.enqueue).not.toHaveBeenCalled();
+  });
+
+  it("ein Tipp neben die Möglichkeiten deckt nicht auf, „Antwort zeigen“ schon, ohne Urteil", async () => {
+    await learnFile(CHOICE);
+    fireEvent.click(document.querySelector(".frage")!);
+    expect(document.querySelector(".bewertung")).toBeNull();
+    await reveal();
+    expect(await screen.findByText("richtig")).toBeTruthy();
+    expect(document.querySelector(".vorschlag")!.textContent).toContain("Gut");
+  });
+
+  it("mehrere richtige: erst wählen, dann prüfen; eine fehlende zählt als falsch", async () => {
+    const text = CHOICE.replace("**B** Tomate\n", "**A** Gras\n**B** Tomate\n");
+    await learnFile(text);
+    expect(screen.getByText("Mehrere Antworten sind richtig.")).toBeTruthy();
+    fireEvent.click(option(/Himmel/));
+    fireEvent.click(option(/Himmel/));
+    fireEvent.click(option(/Gras/));
+    expect(option(/Gras/).getAttribute("aria-pressed")).toBe("true");
+    expect(option(/Himmel/).getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(screen.getByRole("button", { name: "Prüfen" }));
+    await waitFor(() => expect(document.querySelector(".vorschlag")!.textContent).toContain("Nochmal"));
+    cleanup();
+    await learnFile(text);
+    fireEvent.click(option(/Tomate/));
+    fireEvent.click(option(/Gras/));
+    fireEvent.click(screen.getByRole("button", { name: "Prüfen" }));
+    await waitFor(() => expect(document.querySelector(".vorschlag")!.textContent).toContain("Gut"));
+  });
+
+  it("wahr/falsch: zwei Knöpfe in fester Reihenfolge", async () => {
+    await learnFile("#flashcards/probe\n\nGras ist rot.\n(wahr/falsch)\n?\n**falsch**\n„Gras ist grün“ [[N]], S. 1\n");
+    expect(options()).toEqual(["Wahr", "Falsch"]);
+    fireEvent.click(option(/^Falsch/));
+    expect(await screen.findByText("richtig, deine Wahl")).toBeTruthy();
+  });
+
+  it("Reihenfolge: gemischt und nie zufällig schon richtig, danach nummeriert in der richtigen Folge", async () => {
+    await learnFile("#flashcards/probe\n\nOrdne.\nA) zwei\nB) eins\nC) drei\n?\n**B → A → C**\neins → zwei → drei\n", {}, { rng: () => 0.99 });
+    expect(options()).toEqual(["Azwei", "Bdrei", "Ceins"]);
+    fireEvent.click(karte());
+    await waitFor(() => expect(options()).toEqual(["1eins", "2zwei", "3drei"]));
+    expect(document.querySelector(".zitat")).toBeNull();
+  });
+});
+
+describe("Wischen", () => {
+  const area = () => document.querySelector(".karten-flaeche") as HTMLElement;
+  /** One finger; jsdom has no layout, so the width is given here. */
+  function swipe(dx: number, dy = 0, ms = 400, target: Element = karte()) {
+    Object.defineProperty(area(), "clientWidth", { configurable: true, value: 390 });
+    const send = (type: string, x: number, y: number, time: number) => {
+      const e = new MouseEvent(type, { bubbles: true, clientX: x, clientY: y });
+      Object.defineProperties(e, {
+        pointerId: { value: 1 }, isPrimary: { value: true }, pointerType: { value: "touch" }, timeStamp: { value: time },
+      });
+      fireEvent(target, e);
+    };
+    send("pointerdown", 200, 300, 0);
+    send("pointermove", 200 + dx / 2, 300 + dy / 2, ms / 2);
+    send("pointermove", 200 + dx, 300 + dy, ms);
+    send("pointerup", 200 + dx, 300 + dy, ms);
+  }
+  const pause = () => new Promise((r) => setTimeout(r, 250));
+
+  it.each([
+    ["rechts", 130, 8],
+    ["links", -130, 0],
+  ])("nach %s: rechts Gut, links Nochmal", async (_name, dx, interval) => {
+    const store = await learnFile(note("probe", card("Frage", "!2026-12-10,3,250"), card("Zwei")));
+    await reveal();
+    await screen.findByText("Antwort Frage");
+    swipe(dx);
+    await screen.findByText("Zwei");
+    expect(enqueued(store).map((r) => r.newSchedule.interval)).toEqual([interval]);
+  });
+
+  it("„Sitzung beenden“ oder Wegschalten direkt nach dem Wischen verliert die Bewertung nicht", async () => {
+    for (const leave of [
+      () => fireEvent.click(screen.getByRole("button", { name: "Sitzung beenden" })),
+      () => {
+        visibility = "hidden";
+        document.dispatchEvent(new Event("visibilitychange"));
+        visibility = "visible";
+      },
+    ]) {
+      const store = await learnFile(note("probe", card("Frage"), card("Zwei")));
+      await reveal();
+      await screen.findByText("Antwort Frage");
+      swipe(200);
+      // A button pressed while the card is leaving does not rate a second time.
+      fireEvent.click(screen.getByRole("button", { name: /^Einfach/ }));
+      expect(store.enqueue).not.toHaveBeenCalled();
+      leave();
+      await pause();
+      expect(enqueued(store).map((r) => r.questionText)).toEqual(["Frage::Antwort Frage"]);
+      cleanup();
+    }
+  });
+
+  it("zurück zur Mitte geworfen bewertet nicht", async () => {
+    const store = await learnFile(note("probe", card("Frage"), card("Zwei")));
+    await reveal();
+    await screen.findByText("Antwort Frage");
+    Object.defineProperty(area(), "clientWidth", { configurable: true, value: 390 });
+    const points: Array<[string, number, number]> = [["pointerdown", 100, 0], ["pointermove", 330, 300], ["pointermove", 260, 380], ["pointerup", 260, 385]];
+    for (const [type, x, time] of points) {
+      const e = new MouseEvent(type, { bubbles: true, clientX: x, clientY: 300 });
+      Object.defineProperties(e, { pointerId: { value: 1 }, isPrimary: { value: true }, pointerType: { value: "touch" }, timeStamp: { value: time } });
+      fireEvent(karte(), e);
+    }
+    await pause();
+    expect(store.enqueue).not.toHaveBeenCalled();
+  });
+
+  it("zwei Finger auf dem Trackpad: weit genug zur Seite bewertet einmal, senkrecht scrollt", async () => {
+    const store = await learnFile(note("probe", card("Frage"), card("Zwei")));
+    await reveal();
+    await screen.findByText("Antwort Frage");
+    for (let i = 0; i < 6; i++) fireEvent.wheel(karte(), { deltaY: 60 });
+    await pause();
+    expect(store.enqueue).not.toHaveBeenCalled();
+    // Natural scrolling: fingers to the right give a negative deltaX.
+    for (let i = 0; i < 8; i++) fireEvent.wheel(karte(), { deltaX: -40 });
+    await screen.findByText("Zwei");
+    expect(enqueued(store).map((r) => r.newSchedule.interval)).toEqual([3]);
+  });
+
+  it("ein Wisch in einer breiten Tabelle verschiebt nur die Tabelle", async () => {
+    const store = await learnFile("#flashcards/probe\n\nFrage\n?\n| a | b |\n|---|---|\n| c | d |\n");
+    await reveal();
+    const table = await waitFor(() => karte().querySelector("table")!);
+    table.style.overflowX = "auto";
+    Object.defineProperty(table, "scrollWidth", { value: 600 });
+    Object.defineProperty(table, "clientWidth", { value: 300 });
+    swipe(200, 0, 400, table);
+    await pause();
+    expect(store.enqueue).not.toHaveBeenCalled();
+    swipe(200);
+    await waitFor(() => expect(store.enqueue).toHaveBeenCalledTimes(1));
+  });
+
+  it("vor dem Aufdecken, zu kurz oder senkrecht bewertet nicht; ein schneller kurzer Wisch schon", async () => {
+    const store = await learnFile(note("probe", card("Frage"), card("Zwei")));
+    swipe(200);
+    await pause();
+    expect(screen.queryByText("Antwort Frage")).toBeNull();
+    await reveal();
+    await screen.findByText("Antwort Frage");
+    swipe(100);
+    swipe(130, 120);
+    await pause();
+    expect(store.enqueue).not.toHaveBeenCalled();
+    swipe(60, 0, 80);
+    await screen.findByText("Zwei");
+    expect(store.enqueue).toHaveBeenCalledTimes(1);
   });
 });
 
 describe("Synchronisieren", () => {
-  it("SyncBar zeigt „↑ 1 nicht hochgeladen“", async () => {
+  it("die Startseite zeigt wartende Antworten", async () => {
     const queue = [queuedReview("Fach/Karten.md", "Frage B::Antwort Frage B", { seenComment: "<!--SR:!2026-12-10,3,250-->" })];
     renderApp(storeWith({ queue }));
-    expect(await screen.findByText("↑ 1 nicht hochgeladen")).toBeTruthy();
+    expect(await screen.findByText("1 Antwort wartet", { selector: ".lage" })).toBeTruthy();
   });
 
-  it("SyncBar zeigt „✓ alles hochgeladen“ und startet beim Tippen sync()", async () => {
+  it("ist alles in Ordnung, sagt nur das Blatt „Alles hochgeladen“ und gleicht auf Wunsch ab", async () => {
     renderApp(storeWith());
-    const bar = await screen.findByRole("button", { name: /alles hochgeladen/ });
     await waitFor(() => expect(fake.engine.sync).toHaveBeenCalledTimes(1));
-    fireEvent.click(bar);
+    await openSettings();
+    await waitFor(() => expect(sheetStatus()).toBe("Alles hochgeladen"));
+    expect(document.querySelector(".lage")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Jetzt abgleichen" }));
     await waitFor(() => expect(fake.engine.sync).toHaveBeenCalledTimes(2));
   });
 
@@ -538,7 +951,7 @@ describe("Synchronisieren", () => {
     fake.engine.sync.mockResolvedValue(ok({ error }));
     renderApp(storeWith());
     expect(
-      await screen.findByText("Sync fehlgeschlagen: Karten.md nicht lesbar, tippen für neuen Versuch"),
+      await screen.findByText("Sync fehlgeschlagen: Karten.md nicht lesbar, tippen für neuen Versuch", { selector: ".lage" }),
     ).toBeTruthy();
   });
 
@@ -551,18 +964,21 @@ describe("Synchronisieren", () => {
     const repo = (await screen.findByLabelText("Repo")) as HTMLInputElement;
     expect(repo.value).toBe("benutzer/notizen");
     expect((screen.getByLabelText("Zugangsschlüssel") as HTMLInputElement).value).toBe("");
+    expect(screen.getByRole("heading", { name: "Neuer Schlüssel nötig" })).toBeTruthy();
+    expect(screen.getByText(/1 Antwort ist sicher auf diesem Gerät gespeichert/)).toBeTruthy();
+    expect(repo.closest("details")!.open).toBe(false);
     expect(store.removeFromQueue).not.toHaveBeenCalled();
     expect(await store.queue()).toHaveLength(1);
   });
 
   it.each([
     ["not-found", 404, "Repo nicht gefunden oder Schlüssel ohne Zugriff"],
-    ["network", 0, "offline"],
+    ["network", 0, "Offline"],
     ["rate-limit", 403, "GitHub-Limit erreicht, später erneut"],
   ] as const)("Fehler %s → „%s“", async (kind, status, text) => {
     fake.engine.sync.mockResolvedValue(ok({ error: new GitHubError("x", status, kind) }));
     renderApp(storeWith());
-    expect(await screen.findByText(new RegExp(text))).toBeTruthy();
+    expect(await screen.findByText(new RegExp(text), { selector: ".lage" })).toBeTruthy();
   });
 
   it("meldet verworfene Bewertungen", async () => {
@@ -576,9 +992,9 @@ describe("Synchronisieren", () => {
   it("nach einer Bewertung: entprellt upload(); beim Verstecken sofort upload(); beim Zeigen sync()", async () => {
     renderApp(storeWith(), { uploadDelayMs: 30 });
     await waitFor(() => expect(fake.engine.sync).toHaveBeenCalledTimes(1));
-    await openDeck(/^fach/);
-    fireEvent.click(await screen.findByRole("button", { name: "Antwort zeigen" }));
-    fireEvent.click(await screen.findByRole("button", { name: /^Good/ }));
+    await openChapter(/^Fach/);
+    await reveal();
+    await rate(/^Gut/);
     await screen.findByText("Frage A");
     expect(fake.engine.upload).not.toHaveBeenCalled();
     await waitFor(() => expect(fake.engine.upload).toHaveBeenCalledTimes(1));
@@ -597,14 +1013,14 @@ describe("Synchronisieren", () => {
     fake.engine.sync.mockImplementationOnce(() => new Promise<SyncReport>((resolve) => (finish = () => resolve(ok()))));
     renderApp(storeWith());
     await waitFor(() => expect(fake.engine.sync).toHaveBeenCalledTimes(1));
-    const bar = await screen.findByRole("button", { name: /Synchronisiere/ });
-    fireEvent.click(bar);
-    fireEvent.click(bar);
+    await onHome();
+    await waitFor(() => expect(sheetStatus()).toBe("Gleiche ab …"));
+    window.dispatchEvent(new Event("online"));
     window.dispatchEvent(new Event("online"));
     document.dispatchEvent(new Event("visibilitychange"));
     finish();
     await waitFor(() => expect(fake.engine.sync).toHaveBeenCalledTimes(2));
-    await screen.findByRole("button", { name: /alles hochgeladen/ });
+    await waitFor(() => expect(sheetStatus()).toBe("Alles hochgeladen"));
     await new Promise((r) => setTimeout(r, 30));
     expect(fake.engine.sync).toHaveBeenCalledTimes(2);
   });
@@ -612,7 +1028,8 @@ describe("Synchronisieren", () => {
   it("ruft während der Einrichtung nichts an der alten Engine auf", async () => {
     renderApp(storeWith());
     await waitFor(() => expect(fake.engine.sync).toHaveBeenCalledTimes(1));
-    fireEvent.click(await screen.findByRole("button", { name: "Zugang ändern" }));
+    await openSettings();
+    fireEvent.click(screen.getByRole("button", { name: "Zugang ändern" }));
     await screen.findByLabelText("Repo");
     visibility = "hidden";
     document.dispatchEvent(new Event("visibilitychange"));
@@ -630,7 +1047,8 @@ describe("Synchronisieren", () => {
     fake.engine.sync.mockImplementationOnce(() => new Promise<SyncReport>((resolve) => (finish = () => resolve(ok()))));
     renderApp(storeWith());
     await waitFor(() => expect(fake.engine.sync).toHaveBeenCalledTimes(1));
-    fireEvent.click(await screen.findByRole("button", { name: "Zugang ändern" }));
+    await openSettings();
+    fireEvent.click(screen.getByRole("button", { name: "Zugang ändern" }));
     fireEvent.input(await screen.findByLabelText("Zugangsschlüssel"), { target: { value: "neu" } });
     fireEvent.click(screen.getByRole("button", { name: "Verbinden" }));
     await new Promise((r) => setTimeout(r, 30));
@@ -638,7 +1056,7 @@ describe("Synchronisieren", () => {
     finish();
     await waitFor(() => expect(fake.gh.headCommit).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(fake.engine.refresh).toHaveBeenCalledTimes(1));
-    expect(await screen.findByRole("button", { name: /^Alle/ })).toBeTruthy();
+    await onHome();
   });
 
   it("writeBlocked bleibt, bis ein Upload wirklich lief", async () => {
@@ -651,12 +1069,12 @@ describe("Synchronisieren", () => {
     renderApp(storeWith());
     expect(await screen.findByText(blocked)).toBeTruthy();
     for (const calls of [2, 3]) {
-      fireEvent.click(await screen.findByRole("button", { name: /alles hochgeladen|offline/ }));
+      await syncNow();
       await waitFor(() => expect(fake.engine.sync).toHaveBeenCalledTimes(calls));
       await new Promise((r) => setTimeout(r, 10));
       expect(screen.getByText(blocked)).toBeTruthy();
     }
-    fireEvent.click(await screen.findByRole("button", { name: /offline/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Offline/ }));
     await waitFor(() => expect(screen.queryByText(blocked)).toBeNull());
   });
 
@@ -664,14 +1082,13 @@ describe("Synchronisieren", () => {
     const files: StoredFile[] = [{ path: "B/Karten.md", sha: "x", text: "#flashcards/bilder\n\n![[a.png]]::b\n" }];
     renderApp(storeWith({ files }));
     await waitFor(() => expect(fake.resolvers[0]?.dispose).toHaveBeenCalled());
-    const bar = await screen.findByRole("button", { name: /alles hochgeladen/ });
-    fireEvent.click(bar);
+    await syncNow();
     await waitFor(() => expect(fake.engine.sync).toHaveBeenCalledTimes(2));
     await new Promise((r) => setTimeout(r, 20));
     expect(fake.resolvers).toHaveLength(1);
 
     fake.engine.sync.mockResolvedValueOnce(ok({ downloadedFiles: 1 }));
-    fireEvent.click(await screen.findByRole("button", { name: /alles hochgeladen/ }));
+    await syncNow();
     await waitFor(() => expect(fake.resolvers).toHaveLength(2));
     await waitFor(() => expect(fake.resolvers[1]!.dispose).toHaveBeenCalled());
 
@@ -685,7 +1102,7 @@ describe("Synchronisieren", () => {
       .mockResolvedValueOnce(ok({ dropped: [{ id: "r2", reason: "card-not-found", question: "Frage A" }] }));
     renderApp(storeWith());
     expect(await screen.findByText("1 Karte war schon am Mac gelernt, Handy-Bewertung verworfen")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: /alles hochgeladen/ }));
+    await syncNow();
     const weiter = await screen.findByRole("button", { name: "Weiter (1)" });
     expect(screen.getByText("1 Karte war schon am Mac gelernt, Handy-Bewertung verworfen")).toBeTruthy();
     fireEvent.click(weiter);
@@ -694,12 +1111,10 @@ describe("Synchronisieren", () => {
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
   });
 
-  it("die Statuszeile ist ein Live-Bereich, der Knopf selbst nicht", async () => {
+  it("der Platz der Statuszeile ist ein Live-Bereich, auch solange er leer ist", async () => {
     renderApp(storeWith());
-    const status = await screen.findByRole("status");
-    expect(status.tagName).toBe("SPAN");
-    expect(status.closest("button")!.getAttribute("role")).toBeNull();
-    expect(status.closest("button")!.hasAttribute("aria-live")).toBe(false);
+    await onHome();
+    expect(screen.getByRole("status").textContent).toBe("");
   });
 
   it("startet sync() bei online", async () => {
@@ -728,15 +1143,5 @@ describe("Synchronisieren", () => {
     await waitFor(() => expect(fake.engine.sync).toHaveBeenCalled());
     await new Promise((r) => setTimeout(r, 30));
     for (const r of fake.resolvers) expect(r).not.toHaveBeenCalled();
-  });
-});
-
-describe("SyncBar beim Lernen", () => {
-  it("bleibt sichtbar", async () => {
-    renderApp(storeWith());
-    await openDeck(/^fach/);
-    await screen.findByText("Frage B");
-    const banner = screen.getByRole("status");
-    expect(within(banner).getByText(/hochgeladen|Synchronisiere/)).toBeTruthy();
   });
 });

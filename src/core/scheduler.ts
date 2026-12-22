@@ -31,9 +31,7 @@ const INITIAL_INTERVAL = 1;
  * negative = overdue). Port of DueDateHistogram/CardDueDateHistogram.
  */
 export class DueHistogram {
-  private readonly dueDates = new Map<number, number>();
-
-  private constructor() {}
+  private constructor(private readonly dueDates = new Map<number, number>()) {}
 
   /**
    * Like CardDueDateHistogram.calculateFromDeckTree: every card that has a schedule
@@ -58,6 +56,10 @@ export class DueHistogram {
 
   increment(days: number): void {
     this.dueDates.set(days, (this.dueDates.get(days) ?? 0) + 1);
+  }
+
+  clone(): DueHistogram {
+    return new DueHistogram(new Map(this.dueDates));
   }
 
   /** Never goes below 0 (and does not create an entry for an unknown day). */
@@ -162,32 +164,11 @@ export function nextSchedule(
 }
 
 /**
- * textInterval(interval, isMobile = true) with the German strings of the plugin's locale
- * (de.ts). Its "Neu" branch for a missing interval is left out: every button has a schedule.
+ * The interval in words ("3 Tage", "1,5 Monate"), with the plugin's rounding (textInterval)
+ * and its "1 Minute" for intervals below one day (only Again gives one). App: the plugin's
+ * short form "1m" could mean a minute or a month.
  */
-function textInterval(interval: number): string {
-  const m = Math.round(interval / 3.04375) / 10;
-  const y = Math.round(interval / 36.525) / 10;
-  if (m < 1) return `${interval}t`;
-  if (y < 1) return `${m}m`;
-  return `${y}j`;
-}
-
-/**
- * formatScheduleInterval(schedule, isMobile = true). Intervals below one day show the
- * minutes until due. Only "Again" gives one (interval 0, maximumInterval is at least 1):
- * it is due at the start of today, which has passed, so the plugin shows "1m" (1 minute).
- */
-function formatScheduleInterval(schedule: Schedule): string {
-  if (schedule.interval >= 1) return textInterval(schedule.interval);
-  return "1m";
-}
-
-/**
- * App: the same interval in words for screen readers ("3 Tage", "1,5 Monate", "1 Minute"),
- * since "1m" alone can mean a minute or a month.
- */
-function spokenScheduleInterval(schedule: Schedule): string {
+function formatInterval(schedule: Schedule): string {
   const unit = (n: number, one: string, many: string) => `${String(n).replace(".", ",")} ${n === 1 ? one : many}`;
   if (schedule.interval < 1) return "1 Minute";
   const interval = schedule.interval;
@@ -198,40 +179,20 @@ function spokenScheduleInterval(schedule: Schedule): string {
   return unit(y, "Jahr", "Jahre");
 }
 
-function perResponse(
-  prev: Schedule | null,
-  today: string,
-  s: SrSettings,
-  h: DueHistogram,
-  format: (schedule: Schedule) => string,
-): Record<Response, string> {
-  const label = (r: Response) => format(nextSchedule(prev, r, today, s, h));
-  return {
-    [Response.Easy]: label(Response.Easy),
-    [Response.Good]: label(Response.Good),
-    [Response.Hard]: label(Response.Hard),
-    [Response.Again]: label(Response.Again),
-  };
-}
-
-/** The interval shown under each rating button, as in the plugin on mobile. */
+/** The interval of each rating button. */
 export function buttonLabels(
   prev: Schedule | null,
   today: string,
   s: SrSettings,
   h: DueHistogram,
 ): Record<Response, string> {
-  return perResponse(prev, today, s, h, formatScheduleInterval);
-}
-
-/** `buttonLabels` in words, for the buttons' accessible names. */
-export function spokenButtonLabels(
-  prev: Schedule | null,
-  today: string,
-  s: SrSettings,
-  h: DueHistogram,
-): Record<Response, string> {
-  return perResponse(prev, today, s, h, spokenScheduleInterval);
+  const label = (r: Response) => formatInterval(nextSchedule(prev, r, today, s, h));
+  return {
+    [Response.Easy]: label(Response.Easy),
+    [Response.Good]: label(Response.Good),
+    [Response.Hard]: label(Response.Hard),
+    [Response.Again]: label(Response.Again),
+  };
 }
 
 /** One schedule as in the SR comment (formatScheduleAsSRHtmlComment): "!YYYY-MM-DD,interval,ease". */

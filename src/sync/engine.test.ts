@@ -551,6 +551,22 @@ describe("upload", () => {
     expect(gh.file(PHYSIK)).toBe(physikAfter);
   });
 
+  it("lost response, then a failing commit: the confirmed rating stays in the stored note", async () => {
+    const { gh, engine } = await refreshed();
+    await enqueueAll(r1(), r2());
+    gh.refFaults = ["network-after-move"];
+    await engine.upload();
+    await enqueueAll(r3());
+    gh.commitError = new GitHubError("POST trees → 500", 500, "other");
+
+    expect((await engine.upload()).error).toBeDefined();
+    expect(await queueIds()).toEqual(["r3"]);
+    const texts = new Map((await store.files()).map((f) => [f.path, f.text]));
+    expect(texts.get(PHYSIK)).toBe(gh.file(PHYSIK));
+    expect(texts.get(PHYSIK)).not.toBe(physik);
+    expect(texts.get(CHEMIE)).toBe(chemie);
+  });
+
   it("lost response with two reviews of the same card: both count as uploaded", async () => {
     const { gh, engine } = await refreshed();
     const first = r1();
@@ -895,5 +911,89 @@ describe("upload stores what it committed and read", () => {
     await enqueueAll(r1());
     await engine.upload();
     expect(await store.files()).toEqual(before);
+  });
+});
+
+describe("Übersichten der Fächer", () => {
+  const PATH = "Fächer/Physik/_Übersicht.md";
+  const overview = (exam: string) => `---\nfach: Physik I\nkurzname: Physik\nprüfungstermin: ${exam}\n---\n# Physik\n`;
+
+  it("Termin und Namen landen in meta, werden nur bei Änderung neu geladen und verschwinden mit der Datei", async () => {
+    const gh = new FakeGitHub({ ...vault(), [PATH]: overview("2027-02-05") });
+    const engine = new SyncEngine(store, gh);
+    await engine.refresh();
+    expect((await store.meta()).overviews).toEqual({
+      [PATH]: { exam: "2027-02-05", short: "Physik", title: "Physik I", sha: blobSha(overview("2027-02-05")) },
+    });
+    expect((await store.files()).map((f) => f.path)).not.toContain(PATH);
+
+    gh.calls.texts = [];
+    gh.push({ "Dashboard.md": "# Neu\n" });
+    await engine.refresh();
+    expect(gh.allTextPaths()).toEqual(["Dashboard.md"]);
+
+    gh.push({ [PATH]: overview("2027-03-01") });
+    await engine.refresh();
+    expect((await store.meta()).overviews![PATH]!.exam).toBe("2027-03-01");
+
+    gh.push({ [PATH]: null });
+    await engine.refresh();
+    expect((await store.meta()).overviews).toEqual({});
+  });
+
+  it("Review Focus 2: eine Installation ohne Übersichten lädt sie einmal nach, auch bei gleichem Stand", async () => {
+    const gh = new FakeGitHub({ ...vault(), [PATH]: overview("2027-02-05") });
+    const engine = new SyncEngine(store, gh);
+    await engine.refresh();
+    await store.setMeta({ overviews: undefined });
+    const files = await store.files();
+    gh.calls.texts = [];
+    const report = await engine.refresh();
+    expect(report).toMatchObject({ downloadedFiles: 0 });
+    expect(gh.allTextPaths()).toEqual([PATH]);
+    expect((await store.meta()).overviews![PATH]!.exam).toBe("2027-02-05");
+    expect(await store.files()).toEqual(files);
+    gh.calls.texts = [];
+    await engine.refresh();
+    expect(gh.allTextPaths()).toEqual([]);
+  });
+});
+
+describe("zurückgehaltene Bewertung", () => {
+  it("bleibt in der Warteschlange, die übrigen gehen hoch", async () => {
+    const gh = new FakeGitHub(vault());
+    const engine = new SyncEngine(store, gh);
+    await enqueueAll(r1(), r2(), r3());
+    const report = await engine.upload(() => new Set(["r3"]));
+    expect(report.uploaded).toBe(2);
+    expect(await queueIds()).toEqual(["r3"]);
+    expect(gh.file(PHYSIK)).toBe(physikAfter);
+    expect(gh.file(CHEMIE)).toBe(chemie);
+    await engine.upload();
+    expect(gh.file(CHEMIE)).toBe(chemieAfter);
+    expect(gh.landed).toHaveLength(2);
+  });
+
+  it("ist sie die einzige, gibt es keinen Aufruf bei GitHub", async () => {
+    const gh = new FakeGitHub(vault());
+    await enqueueAll(r1());
+    await new SyncEngine(store, gh).upload(() => new Set(["r1"]));
+    expect(gh.calls.headCommit).toBe(0);
+    expect(await queueIds()).toEqual(["r1"]);
+  });
+
+  it("Review Focus 1: wird während des Hochladens weiter bewertet, geht die neue zurückgehaltene nicht mit", async () => {
+    const gh = new FakeGitHub(vault());
+    await enqueueAll(r1());
+    let held = new Set<string>();
+    gh.refFaults = ["conflict"]; // the second attempt reads the queue again
+    gh.beforeRefUpdate = () => {
+      held = new Set(["r3"]);
+      void store.enqueue(r3());
+    };
+    const report = await new SyncEngine(store, gh).upload(() => held);
+    expect(report.error).toBeUndefined();
+    expect(await queueIds()).toEqual(["r3"]);
+    expect(gh.file(CHEMIE)).toBe(chemie);
   });
 });

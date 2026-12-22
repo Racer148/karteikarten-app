@@ -1,8 +1,8 @@
 /**
  * Review sessions and the deck tree, like the Spaced Repetition plugin (v1.15.4).
- * Port of `Deck` (deck tree, distinct counts), `DeckTreeFilter.filterForRemainingRepItems`,
- * `SingleDeckIterator`/`DeckTreeIterator`, `FlashcardReviewSequencer` (review mode) and
- * `CardDueDateHistogram.calculateFromDeckTree` from the plugin's main.js.
+ * Port of `Deck` (deck tree, distinct counts), `FlashcardReviewSequencer` (review mode) and
+ * `CardDueDateHistogram.calculateFromDeckTree` from the plugin's main.js. Which cards a
+ * session holds, and in which order, is the app's own study plan (core/plan.ts).
  *
  * Deviations from the plugin are marked "App:".
  *
@@ -12,11 +12,17 @@
 
 import { daysBetween, today, type Clock } from "./clock";
 import { parseNote, type Card, type ParsedNote, type Question, type Schedule } from "./parser";
-import { buttonLabels, DueHistogram, nextSchedule, Response as Rating, spokenButtonLabels } from "./scheduler";
+import { buttonLabels, DueHistogram, nextSchedule, Response as Rating } from "./scheduler";
 import type { SrSettings } from "./settings";
 import { applyReviews, commentAfterReview, reviewQuestionText, type PendingReview } from "./writer";
 
-export type CardRef = { path: string; question: Question; card: Card };
+export type CardRef = {
+  /** Stays the same when the card is scheduled, see `cardId`. */
+  id: string;
+  path: string;
+  question: Question;
+  card: Card;
+};
 export type DeckNode = { name: string; path: string; due: number; new: number; total: number; children: DeckNode[] };
 
 // --- Deck tree (main.js "src/data/data-structures/deck/deck.ts") ---
@@ -42,16 +48,6 @@ class Deck {
     return deck;
   }
 
-  /** Deck.getDeck: null if there is no such deck. */
-  find(segments: string[]): Deck | null {
-    let deck: Deck | undefined = this;
-    for (const name of segments) {
-      deck = deck.subdecks.find((d) => d.name === name);
-      if (!deck) return null;
-    }
-    return deck;
-  }
-
   /** Deck.toDeckArray: this deck, then its subdecks depth-first. */
   toArray(): Deck[] {
     return [this, ...this.subdecks.flatMap((d) => d.toArray())];
@@ -62,10 +58,6 @@ class Deck {
     const set = new Set<CardRef>();
     for (const deck of this.toArray()) for (const item of [...deck.newItems, ...deck.dueItems]) set.add(item);
     return set;
-  }
-
-  get ownCount(): number {
-    return this.newItems.length + this.dueItems.length;
   }
 
   /** Deck.sortSubdecksList: by name, recursively. */
@@ -89,25 +81,23 @@ function append(root: Deck, item: CardRef): void {
   }
 }
 
-/**
- * Deck.deleteCardFromAllDecks. App: a question without decks sits in the root deck; the
- * plugin would not find it there (its topic path list is empty) and never remove it.
- */
-function removeFromAllDecks(root: Deck, item: CardRef): void {
-  const paths = item.question.deckPaths.length > 0 ? item.question.deckPaths : [""];
-  for (const path of paths) {
-    const deck = root.find(segmentsOf(path));
-    if (!deck) continue;
-    for (const list of [deck.newItems, deck.dueItems]) {
-      const i = list.indexOf(item);
-      if (i !== -1) list.splice(i, 1);
-    }
-  }
-}
+/** Identifies a card by its note, its question without the SR comment, and its place in the question. */
+export const cardId = (path: string, questionText: string, cardIndex: number) => [path, questionText, cardIndex].join("\0");
 
-function cardRefs(notes: ParsedNote[]): CardRef[] {
+/** Every card of the notes once, in file order. */
+export function cardRefs(notes: ParsedNote[]): CardRef[] {
+  const seen = new Map<string, number>();
   return notes.flatMap((note) =>
-    note.questions.flatMap((question) => question.cards.map((card) => ({ path: note.path, question, card }))),
+    note.questions.flatMap((question) => {
+      const text = reviewQuestionText(question.originalText);
+      return question.cards.map((card): CardRef => {
+        const id = cardId(note.path, text, card.index);
+        // The same question twice in a note: both are shown, so both need an id.
+        const n = seen.get(id) ?? 0;
+        seen.set(id, n + 1);
+        return { id: n === 0 ? id : `${id}\0${n}`, path: note.path, question, card };
+      });
+    }),
   );
 }
 
@@ -120,9 +110,9 @@ function cardRefs(notes: ParsedNote[]): CardRef[] {
 const isDue = (schedule: Schedule, day: string) => schedule.due <= day;
 
 /** OsrCore.finalizeLoad: all cards in a sorted deck tree (the reviewable deck tree). */
-function deckTreeOf(items: CardRef[], filter: (item: CardRef) => boolean = () => true): Deck {
+function deckTreeOf(items: CardRef[]): Deck {
   const root = new Deck("root");
-  for (const item of items) if (filter(item)) append(root, item);
+  for (const item of items) append(root, item);
   root.sort();
   return root;
 }
@@ -151,207 +141,52 @@ export function buildDeckTree(notes: ParsedNote[], today: string): DeckNode[] {
   return deckTreeOf(cardRefs(notes)).subdecks.map((d) => toNode(d, ""));
 }
 
-// --- Iteration (main.js "src/data/data-structures/deck/deck-tree-iterator.ts") ---
-
-type ListType = "new" | "due";
-/** Random number source, expected in [0, 1) like Math.random. */
-type Rng = () => number;
-
-/**
- * The plugin's RepItemOrder and DeckOrder. Like createDeckTreeIterator, an unknown setting
- * falls back to DueFirstSequential and PrevDeckComplete_Sequential. All values the plugin
- * offers are implemented; only DueFirstRandom and PrevDeckComplete_Sequential (the settings
- * in use) are checked against the plugin's behaviour.
- */
-const CARD_ORDERS = [
-  "NewFirstSequential",
-  "NewFirstRandom",
-  "DueFirstSequential",
-  "DueFirstRandom",
-  "EveryCardRandomDeckAndCard",
-] as const;
-type CardOrder = (typeof CARD_ORDERS)[number];
-type DeckOrder = "PrevDeckComplete_Sequential" | "PrevDeckComplete_Random";
-
-const cardOrderOf = (value: string): CardOrder =>
-  (CARD_ORDERS as readonly string[]).includes(value) ? (value as CardOrder) : "DueFirstSequential";
-const deckOrderOf = (value: string): DeckOrder =>
-  value === "PrevDeckComplete_Random" ? value : "PrevDeckComplete_Sequential";
-
-/** RandomNumberProvider.getInteger with an injectable source. */
-/** Like the plugin's randomInteger; the result is clamped so an rng returning 1 cannot overshoot. */
-const randomInteger = (rng: Rng, lower: number, upper: number) =>
-  Math.min(upper, Math.floor(rng() * (upper - lower + 1)) + lower);
-
-/** WeightedRandomNumber.getRandomValues: [key, index within its weight]. Keys are ascending integers. */
-function weightedRandom(rng: Rng, weights: Array<[number, number]>): [number, number] {
-  const total = weights.reduce((sum, [, count]) => sum + count, 0);
-  const v = randomInteger(rng, 0, total - 1);
-  let x = 0;
-  for (const [key, count] of weights) {
-    if (v < x + count) return [key, v - x];
-    x += count;
-  }
-  throw new Error("weightedRandom: ungültige Gewichte");
-}
-
-/** DeckTreeIterator with its SingleDeckIterator, without deleting the current card (the session does that). */
-class DeckTreeIterator {
-  private deckArray: Deck[] = [];
-  private deckIdx: number | null = null;
-  private listType: ListType | null = null;
-  private cardIdx: number | null = null;
-  private readonly preferred: ListType | null;
-
-  constructor(
-    private readonly cardOrder: CardOrder,
-    private readonly deckOrder: DeckOrder,
-    private readonly rng: Rng,
-  ) {
-    this.preferred = cardOrder.startsWith("Due") ? "due" : cardOrder.startsWith("New") ? "new" : null;
-  }
-
-  /** setIteratorTopicPath: the deck and its subdecks that have cards now. */
-  setDeck(deck: Deck): void {
-    this.deckArray = deck.toArray().filter((d) => d.ownCount > 0);
-    this.deckIdx = null;
-    this.cardIdx = null;
-  }
-
-  get current(): CardRef | null {
-    if (this.deckIdx === null || this.cardIdx === null || this.listType === null) return null;
-    const deck = this.deckArray[this.deckIdx];
-    return (this.listType === "new" ? deck?.newItems : deck?.dueItems)?.[this.cardIdx] ?? null;
-  }
-
-  /** SingleDeckIterator.setNoCurrentCard, after the current card was removed from its lists. */
-  clearCurrent(): void {
-    this.cardIdx = null;
-  }
-
-  /** DeckTreeIterator.nextRepItem. */
-  next(): boolean {
-    let result = false;
-    if (this.cardOrder === "EveryCardRandomDeckAndCard") {
-      result = this.nextEveryCardRandom();
-    } else {
-      if (this.deckIdx === null) this.chooseNextDeck(true);
-      while (this.deckIdx! < this.deckArray.length) {
-        if (this.nextCard()) {
-          result = true;
-          break;
-        }
-        this.chooseNextDeck(false);
-      }
-    }
-    if (!result) this.deckIdx = null;
-    return result;
-  }
-
-  private get deck(): Deck {
-    return this.deckArray[this.deckIdx!]!;
-  }
-
-  private setDeckIdx(idx: number): void {
-    this.deckIdx = idx;
-    this.listType = null; // SingleDeckIterator.setDeck
-    this.cardIdx = null;
-  }
-
-  /** DeckTreeIterator.chooseNextDeck */
-  private chooseNextDeck(firstTime: boolean): void {
-    if (this.deckOrder === "PrevDeckComplete_Sequential") {
-      this.deckIdx = firstTime ? 0 : this.deckIdx! + 1;
-    } else {
-      const weights: Array<[number, number]> = [];
-      this.deckArray.forEach((d, i) => {
-        if (d.ownCount > 0) weights.push([i, 1]);
-      });
-      this.deckIdx = weights.length > 0 ? weightedRandom(this.rng, weights)[0] : this.deckArray.length;
-    }
-    if (this.deckIdx < this.deckArray.length) this.setDeckIdx(this.deckIdx);
-  }
-
-  /** SingleDeckIterator.nextCard: the preferred list first, then the other one. */
-  private nextCard(): boolean {
-    if (this.listType === null) this.listType = this.preferred;
-    if (!this.nextCardWithinCurrentList()) {
-      if (this.listType === this.preferred) {
-        this.listType = this.listType === "new" ? "due" : "new";
-        this.cardIdx = null;
-        if (!this.nextCardWithinCurrentList()) {
-          this.listType = null;
-          this.cardIdx = null;
-        }
-      } else {
-        this.cardIdx = null;
-      }
-    }
-    return this.cardIdx !== null;
-  }
-
-  /** SingleDeckIterator.nextCardWithinCurrentList */
-  private nextCardWithinCurrentList(): boolean {
-    const list = this.listType === "new" ? this.deck.newItems : this.deck.dueItems;
-    if (list.length === 0) return false;
-    this.cardIdx = this.cardOrder.endsWith("Random") ? randomInteger(this.rng, 0, list.length - 1) : 0;
-    return true;
-  }
-
-  /** DeckTreeIterator.nextCardEveryCardRandomDeck with SingleDeckIterator.setNewOrDueCardIdx */
-  private nextEveryCardRandom(): boolean {
-    const weights: Array<[number, number]> = [];
-    this.deckArray.forEach((d, i) => {
-      if (d.ownCount > 0) weights.push([i, d.ownCount]);
-    });
-    if (weights.length === 0) return false;
-    const [deckIdx, cardIndex] = weightedRandom(this.rng, weights);
-    this.setDeckIdx(deckIdx);
-    const newCount = this.deck.newItems.length;
-    this.listType = cardIndex < newCount ? "new" : "due";
-    this.cardIdx = cardIndex < newCount ? cardIndex : cardIndex - newCount;
-    return true;
-  }
-}
-
 // --- Session (main.js "src/scheduling/flashcard-review-sequencer.ts", review mode) ---
 
+/** The state before the last answer, for `undo`. */
+type Snapshot = {
+  reviewId: string;
+  ref: CardRef;
+  queue: CardRef[];
+  schedule: Schedule | null;
+  srComment: string | null;
+  histogram: DueHistogram;
+  histogramDay: string;
+};
+
 /**
- * One review session over the deck `deckPath` (with its subdecks) or all decks (null).
- * Works on its own copy of `notes`; each answer updates that copy so that a later answer to
- * the same question sees the SR comment the writer will produce.
+ * One review session over the cards `ids`, in this order; ids that no longer exist or are
+ * neither due nor new are left out. Works on its own copy of `notes` (all notes, for the
+ * histogram); each answer updates that copy so that a later answer to the same question
+ * sees the SR comment the writer will produce.
  */
 export class Session {
   private readonly s: SrSettings;
   private readonly clock: Clock;
   private readonly all: CardRef[];
-  /** The remaining deck tree: new and due cards, minus answered ones. */
-  private readonly root: Deck;
-  private readonly start: Deck | null;
-  private readonly iterator: DeckTreeIterator;
-  /** App: cards answered with an interval below one day (Again), in the order they come back. */
-  private readonly againQueue: CardRef[] = [];
-  private cur: CardRef | null = null;
+  /** The cards still to review, the current one first. */
+  private queue: CardRef[];
+  private readonly total: number;
+  private last: Snapshot | null = null;
   private readonly startDay: string;
   private histogram: DueHistogram;
   private histogramDay: string;
 
-  constructor(notes: ParsedNote[], deckPath: string | null, s: SrSettings, clock: Clock, rng: Rng = Math.random) {
+  constructor(notes: ParsedNote[], ids: string[], s: SrSettings, clock: Clock) {
     this.s = s;
     this.clock = clock;
     this.startDay = today(clock, s);
     this.all = cardRefs(structuredClone(notes));
+    const byId = new Map(this.all.map((ref) => [ref.id, ref]));
     // DeckTreeFilter.filterForRemainingRepItems (review mode).
-    this.root = deckTreeOf(this.all, (i) => i.card.schedule === null || isDue(i.card.schedule, this.startDay));
-    this.start = this.root.find(segmentsOf(deckPath ?? ""));
+    this.queue = [...new Set(ids)].flatMap((id) => {
+      const ref = byId.get(id);
+      return ref && (ref.card.schedule === null || isDue(ref.card.schedule, this.startDay)) ? [ref] : [];
+    });
+    this.total = this.queue.length;
     // CardDueDateHistogram.calculateFromDeckTree: every scheduled card of every deck, once.
     this.histogram = this.buildHistogram(this.startDay);
     this.histogramDay = this.startDay;
-    this.iterator = new DeckTreeIterator(cardOrderOf(s.flashcardCardOrder), deckOrderOf(s.flashcardDeckOrder), rng);
-    if (this.start) {
-      this.iterator.setDeck(this.start);
-      this.advance();
-    }
   }
 
   /**
@@ -359,21 +194,14 @@ export class Session {
    * own copy: after answer() its question.srComment and card.schedule show the new state.
    */
   current(): CardRef | null {
-    return this.cur;
+    return this.queue[0] ?? null;
   }
 
-  /** The interval under each rating button for the current card. */
+  /** The interval of each rating for the current card, in words ("3 Tage"). */
   labels(): Record<Rating, string> {
     const ref = this.requireCurrent();
     const day = this.today();
     return buttonLabels(ref.card.schedule, day, this.s, this.currentHistogram(day));
-  }
-
-  /** The same intervals in words ("3 Tage"), for screen readers. */
-  spokenLabels(): Record<Rating, string> {
-    const ref = this.requireCurrent();
-    const day = this.today();
-    return spokenButtonLabels(ref.card.schedule, day, this.s, this.currentHistogram(day));
   }
 
   /**
@@ -397,6 +225,15 @@ export class Session {
       newSchedule,
       reviewedAt: this.clock.now().toISOString(),
     };
+    this.last = {
+      reviewId: review.id,
+      ref,
+      queue: [...this.queue],
+      schedule: old,
+      srComment: question.srComment,
+      histogram: histogram.clone(),
+      histogramDay: this.histogramDay,
+    };
 
     // Plugin: decrement the old due day, increment the new interval (not its due day).
     if (old !== null) histogram.decrement(daysBetween(day, old.due));
@@ -405,36 +242,37 @@ export class Session {
     question.srComment = commentAfterReview(question, card.index, newSchedule, this.s);
     card.schedule = newSchedule;
 
-    const bury = this.s.burySiblingCards;
+    // deleteCurrentQuestionFromAllDecks. App: siblings are buried only for this session; the
+    // plugin also keeps the question on its postponement list until the next day.
+    const gone = this.s.burySiblingCards ? (i: CardRef) => i.question === question : (i: CardRef) => i === ref;
+    this.queue = this.queue.filter((i) => !gone(i));
     // getShortTermRequeueMode: an interval below one day is due again at once (Again gives 0).
-    if (newSchedule.interval < 1) {
-      // Plugin: burySiblingCards + deleteSiblingCardsFromAllDecks, then moveCurrentRepItemToEndOfList.
-      // App: the card comes back after all remaining cards of the session. The plugin puts it
-      // at the end of the current deck's scheduled list instead, so with a random order it can
-      // come back at once, and a new card answered Again after the deck's due cards is not
-      // shown again until the session is restarted.
-      if (bury) for (const sibling of this.siblings(ref)) this.remove(sibling);
-      this.remove(ref);
-      this.againQueue.push(ref);
-    } else if (bury) {
-      // deleteCurrentQuestionFromAllDecks. App: buried only for this session; the plugin also
-      // keeps the question on its postponement list until the next day.
-      for (const sibling of this.siblings(ref)) this.remove(sibling);
-      this.remove(ref);
-    } else {
-      this.remove(ref);
-    }
-    this.advance();
+    // App: the card comes back after all remaining cards of the session. The plugin puts it at
+    // the end of the current deck's scheduled list, so it can come back at once.
+    if (newSchedule.interval < 1) this.queue.push(ref);
     return review;
   }
 
-  /** Cards still to review in this session (getDeckStats): due counts scheduled cards, new the others. */
-  remaining(): { due: number; new: number } {
-    const items = this.start ? this.start.distinctItems() : new Set<CardRef>();
-    for (const item of this.againQueue) items.add(item);
-    let due = 0;
-    for (const item of items) if (item.card.schedule !== null) due++;
-    return { due, new: items.size - due };
+  /** The review `undo` would take back, or null. */
+  lastReviewId(): string | null {
+    return this.last?.reviewId ?? null;
+  }
+
+  /** Takes back the last answer (one step): card, order, counts and histogram are as before it. */
+  undo(): void {
+    if (this.last === null) throw new Error("Session: nichts zurückzuholen");
+    const { ref, queue, schedule, srComment, histogram, histogramDay } = this.last;
+    this.queue = queue;
+    ref.card.schedule = schedule;
+    ref.question.srComment = srComment;
+    this.histogram = histogram;
+    this.histogramDay = histogramDay;
+    this.last = null;
+  }
+
+  /** A card counts as done when it leaves the session, so Again does not advance. */
+  progress(): { done: number; total: number } {
+    return { done: this.total - this.queue.length, total: this.total };
   }
 
   /** True once today() differs from the day the session started. */
@@ -447,8 +285,9 @@ export class Session {
   }
 
   private requireCurrent(): CardRef {
-    if (this.cur === null) throw new Error("Session: keine Karte mehr");
-    return this.cur;
+    const ref = this.current();
+    if (ref === null) throw new Error("Session: keine Karte mehr");
+    return ref;
   }
 
   private buildHistogram(day: string): DueHistogram {
@@ -468,23 +307,6 @@ export class Session {
       this.histogramDay = day;
     }
     return this.histogram;
-  }
-
-  private siblings(ref: CardRef): CardRef[] {
-    return this.all.filter((i) => i.question === ref.question && i !== ref);
-  }
-
-  /** Removes a card from every deck and from the Again queue. */
-  private remove(item: CardRef): void {
-    removeFromAllDecks(this.root, item);
-    const i = this.againQueue.indexOf(item);
-    if (i !== -1) this.againQueue.splice(i, 1);
-  }
-
-  /** The next card from the decks, then the cards answered with Again. */
-  private advance(): void {
-    this.iterator.clearCurrent();
-    this.cur = this.start && this.iterator.next() ? this.iterator.current : (this.againQueue[0] ?? null);
   }
 }
 

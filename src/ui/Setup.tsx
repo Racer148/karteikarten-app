@@ -8,6 +8,7 @@ import type { SyncReport } from "../sync/engine";
 import { GitHubError, type GitHub, type GitHubErrorKind, type RepoRef } from "../sync/github";
 import type { Config, Store } from "../sync/store";
 import type { Engine } from "./App";
+import { CloseIcon } from "./icons";
 
 /** No autofill, capitals or autocorrect in key and repo fields. */
 const NO_TYPING_AIDS = { autocomplete: "off", autocapitalize: "off", autocorrect: "off" } as const;
@@ -67,6 +68,14 @@ function discardMessage(n: number): string {
     : `${n} Bewertungen für das alte Repo werden verworfen. Sie sind noch nicht hochgeladen.`;
 }
 
+/** The ratings that wait for the new key are safe. */
+function savedMessage(n: number): string {
+  if (n === 0) return "Trage einen neuen ein, dann geht es weiter.";
+  return n === 1
+    ? "1 Antwort ist sicher auf diesem Gerät gespeichert und geht danach hoch."
+    : `${n} Antworten sind sicher auf diesem Gerät gespeichert und gehen danach hoch.`;
+}
+
 export function Setup(props: {
   store: Store;
   /** Repo to prefill (key renewal); the stored one. */
@@ -91,11 +100,7 @@ export function Setup(props: {
   /** Set while the user has to confirm that the queue of the old repo goes. */
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [error, setError] = useState<string | null>(
-    props.reason === "auth"
-      ? "Der gespeicherte Schlüssel gilt nicht mehr. Trage einen neuen ein; deine noch nicht hochgeladenen Bewertungen bleiben erhalten."
-      : props.reason === "not-found"
-        ? connectError("not-found")
-        : null,
+    props.reason === "not-found" ? connectError("not-found") : null,
   );
 
   /** Any edit takes back a pending confirmation. */
@@ -152,6 +157,8 @@ export function Setup(props: {
           await props.store.removeFromQueue(queue.map((r) => r.id));
           await props.store.setMeta({ inflight: undefined });
         }
+        // The day's list of new cards belongs to the old repo's cards.
+        if (otherRepo(initial, config.repo)) await props.store.setMeta({ dayStart: undefined });
         await props.store.setConfig(config);
       } catch (e) {
         console.error("Karteikarten: Zugang nicht gespeichert", e);
@@ -188,20 +195,40 @@ export function Setup(props: {
 
   const busy = phase !== "eingabe";
   const p = props.progress;
+  /** Only the key is missing: repo and branch are known and move out of the way. */
+  const keyOnly = props.reason === "auth" && initial !== null;
+
+  const repoField = (
+    <div class="feld">
+      <label for="setup-repo">Repo</label>
+      <input
+        id="setup-repo"
+        type="text"
+        value={repo}
+        onInput={edited(setRepo)}
+        placeholder="benutzer/notizen"
+        {...NO_TYPING_AIDS}
+        ref={noSpellcheck}
+        enterkeyhint="next"
+        disabled={busy}
+      />
+    </div>
+  );
 
   return (
     <div class="bildschirm">
       <div class="inhalt setup">
         <header class="setup-kopf">
           {props.onCancel && (
-            <button type="button" class="text-knopf setup-abbrechen" onClick={props.onCancel} disabled={busy}>
-              Abbrechen
+            <button type="button" class="kopf-knopf" aria-label="Abbrechen" onClick={props.onCancel} disabled={busy}>
+              <CloseIcon />
             </button>
           )}
-          <h1>Karteikarten</h1>
+          <h1>{keyOnly ? "Neuer Schlüssel nötig" : "Karteikarten"}</h1>
           <p class="gedaempft">
-            Die App liest deine Karteikarten aus deinem privaten Vault-Repo auf GitHub und schreibt den Lernstand
-            dorthin zurück.
+            {keyOnly
+              ? `Dein Zugangsschlüssel gilt nicht mehr. ${savedMessage(props.pending)}`
+              : "Die App liest deine Karteikarten aus deinem privaten Vault-Repo auf GitHub und schreibt den Lernstand dorthin zurück."}
           </p>
         </header>
 
@@ -214,20 +241,7 @@ export function Setup(props: {
 
         <form class="formular" onSubmit={submit} noValidate>
           <div class="gruppe">
-            <div class="feld">
-              <label for="setup-repo">Repo</label>
-              <input
-                id="setup-repo"
-                type="text"
-                value={repo}
-                onInput={edited(setRepo)}
-                placeholder="benutzer/notizen"
-                {...NO_TYPING_AIDS}
-                ref={noSpellcheck}
-                enterkeyhint="next"
-                disabled={busy}
-              />
-            </div>
+            {!keyOnly && repoField}
             <div class="feld">
               <label for="setup-token">Zugangsschlüssel</label>
               <input
@@ -245,8 +259,9 @@ export function Setup(props: {
           </div>
 
           <details class="erweitert">
-            <summary>Erweitert</summary>
+            <summary>{keyOnly ? "Repo und Branch" : "Erweitert"}</summary>
             <div class="gruppe">
+              {keyOnly && repoField}
               <div class="feld">
                 <label for="setup-branch">Branch</label>
                 <input
@@ -283,12 +298,12 @@ export function Setup(props: {
               <button type="submit" class="knopf knopf-gefahr">
                 Trotzdem verbinden
               </button>
-              <button type="button" class="knopf knopf-sekundaer" onClick={() => setConfirmDiscard(false)}>
+              <button type="button" class="knopf knopf-leise" onClick={() => setConfirmDiscard(false)}>
                 Zurück
               </button>
             </div>
           ) : (
-            <button type="submit" class="knopf knopf-primaer" disabled={busy}>
+            <button type="submit" class="knopf" disabled={busy}>
               {phase === "pruefen" ? "Prüfe …" : "Verbinden"}
             </button>
           )}

@@ -6,6 +6,8 @@
  */
 
 import { openDB, type DBSchema, type IDBPDatabase } from "idb";
+import type { DayStart } from "../core/plan";
+import type { SubjectInfo } from "../core/subjects";
 import type { PendingReview } from "../core/writer";
 import type { RepoRef } from "./github";
 
@@ -33,6 +35,15 @@ export type Meta = {
    * loaded again while their SHA and the card tags stay the same.
    */
   skippedNotes?: { flashcardTags: string[]; shas: Record<string, string> };
+  /**
+   * Exam date and names from each subject's `_Übersicht.md`: path → properties and blob SHA.
+   * Absent on installations from before the study plan: the next refresh loads them.
+   */
+  overviews?: Record<string, SubjectInfo & { sha: string }>;
+  /** Which cards were new when the day began (study plan). */
+  dayStart?: DayStart;
+  /** Subjects below `Archiv/` are part of the daily plan. Only on this device. */
+  includeArchive?: boolean;
   /**
    * Reviews of a commit whose ref update has no confirmed answer: review id → what it wrote.
    * The next upload checks them against the branch before applying anything again.

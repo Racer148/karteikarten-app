@@ -10,7 +10,7 @@ Die App zeigt die Karteikarten aus deinem Obsidian-Vault auf dem iPhone und schr
 4. **Permissions** → **Repository permissions** → **Contents**: **Read and write**. Sonst nichts ändern.
 5. **Generate token**. Den Schlüssel (`github_pat_…`) gleich kopieren, z. B. über die Passwörter-App auf das iPhone. GitHub zeigt ihn nur einmal.
 
-Der Schlüssel darf nur dieses eine Repo lesen und schreiben. Läuft er ab, meldet die App „Schlüssel ungültig, neu eintragen“. Dann legst du einen neuen an und trägst ihn ein. Deine noch nicht hochgeladenen Bewertungen bleiben dabei erhalten.
+Der Schlüssel darf nur dieses eine Repo lesen und schreiben. Läuft er ab, meldet die App „Schlüssel ungültig, neu eintragen“. Dann legst du einen neuen an und trägst ihn ein. Die App fragt dann nur nach dem neuen Schlüssel; deine noch nicht hochgeladenen Bewertungen bleiben erhalten.
 
 ## 2. App auf den Home-Bildschirm legen
 
@@ -22,16 +22,34 @@ Safari und die App auf dem Home-Bildschirm haben getrennte Speicher. Richtest du
 
 Nach dem ersten Laden geht alles auch offline. Bewertungen werden gesammelt und hochgeladen, sobald wieder Netz da ist.
 
-## 3. Mac und iPhone abwechselnd nutzen
+## 3. Lernen
+
+**Heute** zeigt jedes laufende Fach, das Karten hat, mit den Tagen bis zur Prüfung, den fälligen Karten und den neuen für heute. Der Knopf unten startet alles zusammen: erst die fälligen, dann die neuen, das Fach mit der nächsten Prüfung zuerst.
+
+- **Neue Karten pro Tag** rechnet die App so aus, dass du sieben Tage vor der Prüfung alle neuen Karten gesehen hast. Den Termin liest sie aus `prüfungstermin` in der `_Übersicht.md` des Fachs. Ohne Termin schlägt sie keine neuen vor.
+- **Ein Fach antippen** zeigt seine Kapitel. Ein Kapitel lernst du ohne Tagesgrenze.
+- **Archiv** sind die Fächer aus dem Ordner `Archiv/`. Sie zählen auf „Heute“ nur mit, wenn du das in den Einstellungen einschaltest.
+- Einen kürzeren Namen für ein Fach trägst du als `kurzname` in den Eigenschaften der `_Übersicht.md` ein.
+
+Beim Lernen:
+
+- **Aufdecken:** auf die Karte tippen oder „Antwort zeigen“.
+- **Bewerten:** Nochmal, Schwer, Gut, Einfach. Oder wischen: nach rechts heißt Gut, nach links Nochmal. Ziehst du die Karte vor dem Loslassen zurück, passiert nichts.
+- **Am Mac im Browser:** Leertaste deckt auf, die Tasten 1 bis 4 bewerten, zwei Finger auf dem Trackpad wischen.
+- **Verdrückt?** Der Pfeil oben rechts holt die letzte Karte zurück, auch noch am Ende der Runde. Sobald du die Runde verlässt oder die App schließt, gilt die Bewertung.
+- **Farben:** Der erste Schlüsselbegriff einer Antwort ist immer blau, der zweite orange, der dritte violett, der vierte türkis.
+- **Quizfragen:** Die Möglichkeit antippen. Die App zeigt richtig oder falsch und hebt den passenden Knopf hervor; bewerten musst du selbst. Sind mehrere richtig, erst alle antippen, dann „Prüfen“. Reihenfolge und Buchstaben wechseln jedes Mal. Im Vault bleibt der Text, wie er ist.
+
+## 4. Mac und iPhone abwechselnd nutzen
 
 - **Faustregel:** Bevor du am Mac lernst, in Obsidian einmal **Pull** ausführen (Befehlspalette: „Obsidian Git: Pull“). Obsidian holt sich zusätzlich alle 10 Minuten den Stand von GitHub.
-- Das iPhone lädt beim Öffnen der App, beim Zurückkehren in die App und nach dem Lernen. Mit einem Tipp auf die obere Leiste startest du den Abgleich von Hand.
-- Die obere Leiste zeigt den Stand:
-  - **✓ alles hochgeladen**: alles ist auf GitHub.
-  - **↑ 3 nicht hochgeladen**: Bewertungen warten auf Netz.
-  - **offline**: kein Netz. Lernen geht trotzdem.
+- Das iPhone lädt beim Öffnen der App, beim Zurückkehren in die App und nach dem Lernen. Von Hand startest du den Abgleich in den Einstellungen (oben rechts auf „Heute“) mit „Jetzt abgleichen“.
+- Unter „Heute“ steht nur dann eine Zeile, wenn etwas offen ist. Ein Tipp darauf versucht es neu:
+  - **3 Antworten warten**: Bewertungen sind noch nicht hochgeladen.
+  - **Offline, 3 Antworten warten**: kein Netz. Lernen geht trotzdem.
+  - Steht dort nichts, ist alles auf GitHub.
 
-## 4. „Handy-Bewertung verworfen“
+## 5. „Handy-Bewertung verworfen“
 
 Lernst du dieselbe Karte auf beiden Geräten, bevor sie sich abgeglichen haben, gilt **die Bewertung, die zuerst auf GitHub ankommt**. Die andere wird nicht hineingemischt. Meist ist das die vom Mac. Die App meldet das so:
 
@@ -40,7 +58,7 @@ Lernst du dieselbe Karte auf beiden Geräten, bevor sie sich abgeglichen haben, 
 
 Es geht nichts kaputt. Die Karte kommt einfach zum nächsten Termin wieder.
 
-## 5. Git-Konflikt in Obsidian
+## 6. Git-Konflikt in Obsidian
 
 Selten bearbeiten Mac und iPhone dieselbe Zeile, bevor Obsidian gezogen hat. Dann meldet obsidian-git einen Konflikt, und in der Notiz stehen Markierungen wie diese:
 

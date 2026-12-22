@@ -1,28 +1,34 @@
 /**
- * The app shell: setup, deck list and review, with the sync bar on top.
+ * The app shell: setup, today's plan, subjects, archive and the review session.
  *
  * Sync (upload, then refresh) runs at start, when the app becomes visible again, when the
- * device comes online and on a tap on the bar. Ratings go up 5 s after the last one, and at
- * once when the app is hidden (iOS may suspend it). All engine calls run one after the other
- * on one chain, also across a key change. The deck counts always include the queued ratings,
- * so a restart before the upload shows the same state.
+ * device comes online and on request. Ratings go up 5 s after the last one, and at once when
+ * a session is left or the app is hidden (iOS may suspend it). The last rating is held back
+ * until the next one, the end of the session or hiding, because it can still be taken back;
+ * it is stored on the device at once. All engine calls run one after the other on one chain,
+ * also across a key change. The counts always include the queued ratings, so a restart before
+ * the upload shows the same state.
  */
 
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { systemClock, today, type Clock } from "../core/clock";
 import type { ParsedNote } from "../core/parser";
-import { applyQueueLocally, buildDeckTree } from "../core/session";
+import { extraCards, isDue, isNew, orderCards, planDay, startDay, type DayStart, type SubjectPlan } from "../core/plan";
+import { applyQueueLocally, cardId } from "../core/session";
 import { parseSettings, type SrSettings } from "../core/settings";
+import { buildSubjects, type Chapter, type Subject } from "../core/subjects";
 import type { PendingReview } from "../core/writer";
 import { createImageResolver, renderMarkdown, type CachingImageResolver } from "../render/markdown";
 import { SyncEngine, type SyncReport } from "../sync/engine";
 import { createGitHub, GitHubError, type GitHub, type GitHubErrorKind, type RepoRef } from "../sync/github";
 import type { Config, Store } from "../sync/store";
 import "./app.css";
-import { Decks, type DeckCounts } from "./Decks";
+import { formatTime } from "./format";
+import { Archive, SubjectPage, Today, type Messages, type Notice } from "./Home";
 import { Review } from "./Review";
 import { Setup, type Connection } from "./Setup";
-import { droppedMessage, needsSetup, SyncBar, type SyncState } from "./SyncBar";
+import { SettingsSheet } from "./Sheet";
+import { droppedMessage, needsSetup, syncStatus, type SyncState } from "./status";
 
 export type Engine = Pick<SyncEngine, "refresh" | "upload" | "sync">;
 
@@ -51,7 +57,7 @@ export type AppProps = {
 };
 
 const UPLOAD_DELAY_MS = 5000;
-/** How often the deck list checks whether the day has changed. */
+/** How often the app checks whether the day has changed. */
 const DAY_CHECK_MS = 60_000;
 /** Parallel image downloads in the background. */
 const PREFETCH_CONCURRENCY = 3;
@@ -64,9 +70,27 @@ export function isStandalone(): boolean {
 }
 
 type OpKind = "sync" | "upload";
-export type Notice = { text: string; details: string[] };
-type Data = { notes: ParsedNote[]; settings: SrSettings; problems: string[]; lastSync: string | null };
-type Screen = { kind: "stapel" } | { kind: "lernen"; deckPath: string | null; name: string };
+type Data = {
+  notes: ParsedNote[];
+  subjects: Subject[];
+  /** Which cards were new when the day began; null until the first sync or rating of the day. */
+  start: DayStart | null;
+  includeArchive: boolean;
+  settings: SrSettings;
+  problems: string[];
+  lastSync: string | null;
+};
+type Place = { kind: "heute" } | { kind: "archiv" } | { kind: "fach"; key: string; from: "heute" | "archiv" };
+type Screen =
+  | Place
+  | {
+      kind: "lernen";
+      /** New for every session. */
+      id: number;
+      cards: string[];
+      name: string | null;
+      from: Place;
+    };
 type Phase =
   | { kind: "start" }
   | { kind: "setup"; repo: RepoRef | null; reason: GitHubErrorKind | null }
@@ -74,29 +98,9 @@ type Phase =
   | { kind: "fehler" };
 
 const DEFAULT_SETTINGS = parseSettings("{}").settings;
+const HOME: Place = { kind: "heute" };
 const isOnline = () => typeof navigator === "undefined" || navigator.onLine !== false;
 const yieldToMain = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
-
-function formatTime(iso: string, clock: Clock): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  const time = d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
-  const sameDay = d.toDateString() === clock.now().toDateString();
-  return sameDay ? `heute ${time}` : `${d.toLocaleDateString("de-DE", { day: "numeric", month: "numeric" })} ${time}`;
-}
-
-/** All cards once, counted like a deck: due = scheduled and due today, new = unscheduled. */
-function countAll(notes: ParsedNote[], day: string): DeckCounts {
-  let due = 0;
-  let fresh = 0;
-  for (const note of notes)
-    for (const q of note.questions)
-      for (const c of q.cards) {
-        if (c.schedule === null) fresh++;
-        else if (c.schedule.due <= day) due++;
-      }
-  return { due, new: fresh };
-}
 
 export function App({
   store,
@@ -107,13 +111,25 @@ export function App({
   rng = Math.random,
 }: AppProps) {
   const [phase, setPhase] = useState<Phase>({ kind: "start" });
-  const [screen, setScreen] = useState<Screen>({ kind: "stapel" });
-  const [data, setData] = useState<Data>({ notes: [], settings: DEFAULT_SETTINGS, problems: [], lastSync: null });
+  const [screen, setScreen] = useState<Screen>(HOME);
+  const [data, setData] = useState<Data>({
+    notes: [],
+    subjects: [],
+    start: null,
+    includeArchive: false,
+    settings: DEFAULT_SETTINGS,
+    problems: [],
+    lastSync: null,
+  });
   const [day, setDay] = useState(() => today(clock, DEFAULT_SETTINGS));
   const [sync, setSync] = useState<SyncState>({ busy: false, pending: 0, online: isOnline(), error: null, progress: null });
   const [writeBlocked, setWriteBlocked] = useState<string[]>([]);
   const [notices, setNotices] = useState<Notice[]>([]);
-  const [expanded, setExpanded] = useState<Map<string, boolean>>(() => new Map());
+  const [sheetOpen, setSheetOpen] = useState(false);
+  /** The rating that can still be taken back. */
+  const [undoable, setUndoable] = useState<string | null>(null);
+  /** The counts include the finished session. */
+  const [counted, setCounted] = useState(false);
 
   const conn = useRef<Connection | null>(null);
   const phaseRef = useRef<Phase["kind"]>("start");
@@ -130,6 +146,14 @@ export function App({
   const settingsRef = useRef(data.settings);
   settingsRef.current = data.settings;
   const mounted = useRef(true);
+  const sessionId = useRef(0);
+  /** Reads and writes of the queue and the day's list, one after the other. */
+  const saving = useRef<Promise<unknown>>(Promise.resolve());
+  /** The last rating of the open session, not to be uploaded yet. */
+  const lastReview = useRef<string | null>(null);
+  /** Ratings taken back: never to be uploaded, even while they are being deleted. */
+  const takenBack = useRef(new Set<string>());
+  const held = () => new Set([...takenBack.current, ...(lastReview.current ? [lastReview.current] : [])]);
 
   const patchSync = (patch: Partial<SyncState>) => {
     if (mounted.current) setSync((s) => ({ ...s, ...patch }));
@@ -154,15 +178,60 @@ export function App({
     return next;
   }
 
-  /** Notes from the device: stored files with the queued ratings applied. */
-  async function reload(): Promise<void> {
-    const [files, queue, meta] = await Promise.all([store.files(), store.queue(), store.meta()]);
-    const { settings, problems } = parseSettings(meta.settingsJson ?? "{}");
-    const notes = applyQueueLocally(files, queue, settings);
-    if (!mounted.current) return;
-    setData({ notes, settings, problems, lastSync: meta.lastSync ?? null });
-    setDay(today(clock, settings));
-    patchSync({ pending: queue.length });
+  function save<T>(run: () => Promise<T>): Promise<T> {
+    const next = saving.current.then(run, run);
+    saving.current = next.catch(() => undefined);
+    return next;
+  }
+
+  /**
+   * Notes from the device: stored files with the queued ratings applied. After the first
+   * successful sync of the day (`synced`) the list of today's new cards is made.
+   */
+  function reload(synced = false): Promise<void> {
+    return save(async () => {
+      const [files, queue, meta] = await Promise.all([store.files(), store.queue(), store.meta()]);
+      const { settings, problems } = parseSettings(meta.settingsJson ?? "{}");
+      const notes = applyQueueLocally(files, queue, settings);
+      const subjects = buildSubjects(notes, meta.overviews ?? {});
+      const now = today(clock, settings);
+      let start = meta.dayStart?.day === now ? meta.dayStart : null;
+      if (synced && !start?.synced) {
+        start = startDay(subjects, now, true, start);
+        await store.setMeta({ dayStart: start });
+      }
+      if (!mounted.current) return;
+      setData({
+        notes,
+        subjects,
+        start,
+        includeArchive: meta.includeArchive ?? false,
+        settings,
+        problems,
+        lastSync: meta.lastSync ?? null,
+      });
+      setDay(now);
+      patchSync({ pending: queue.length });
+    });
+  }
+
+  /**
+   * Before the first sync of the day: remembers that this card was rated here today, so the
+   * list made after the sync counts it. The first rating makes a provisional list.
+   */
+  async function noteRated(review: PendingReview): Promise<void> {
+    const meta = await store.meta();
+    const { settings } = parseSettings(meta.settingsJson ?? "{}");
+    const now = today(clock, settings);
+    let start = meta.dayStart?.day === now ? meta.dayStart : null;
+    if (start?.synced) return;
+    if (!start) {
+      const [files, queue] = await Promise.all([store.files(), store.queue()]);
+      const before = applyQueueLocally(files, queue.filter((r) => r.id !== review.id), settings);
+      start = startDay(buildSubjects(before, meta.overviews ?? {}), now, false, null);
+    }
+    const id = cardId(review.path, review.questionText, review.cardIndex);
+    await store.setMeta({ dayStart: { ...start, rated: [...start.rated, id] } });
   }
 
   /** Loads every image the card files embed into the device cache, a few at a time. */
@@ -217,7 +286,7 @@ export function App({
     const dropped = droppedMessage(report.dropped);
     if (dropped) addNotice({ text: dropped, details: report.dropped.map((d) => d.question) });
     // The upload stores what it committed, so files and queue always fit together.
-    void reload().catch((e) => console.error("Karteikarten: Neu laden fehlgeschlagen", e));
+    void reload(kind === "sync" && !report.error).catch((e) => console.error("Karteikarten: Neu laden fehlgeschlagen", e));
     if (kind !== "upload" && !report.error && (report.downloadedFiles > 0 || prefetchWanted.current)) {
       prefetchWanted.current = false;
       void prefetchImages().catch(() => undefined);
@@ -233,7 +302,7 @@ export function App({
     patchSync({ busy: true, progress: null });
     let report: SyncReport;
     try {
-      report = await c.engine[kind]();
+      report = await c.engine[kind](held);
     } catch (e) {
       // Not a GitHub error (those come in the report): keep the cause for debugging.
       console.error("Karteikarten: Sync fehlgeschlagen", e);
@@ -272,26 +341,63 @@ export function App({
     }, uploadDelayMs);
   }
 
-  async function onReview(review: PendingReview) {
-    try {
-      await store.enqueue(review);
-    } catch (e) {
-      console.error("Karteikarten: Bewertung nicht gespeichert", e);
-      setScreen({ kind: "stapel" });
-      addNotice({
-        text: "Die Bewertung konnte auf diesem Gerät nicht gespeichert werden. Die Sitzung ist beendet.",
-        details: [],
-      });
-      void reload().catch(() => undefined);
-      return;
-    }
-    // The rating is saved; a failing count read only leaves the bar's number stale.
-    try {
-      patchSync({ pending: (await store.queue()).length });
-    } catch (e) {
-      console.error("Karteikarten: Warteschlange nicht lesbar", e);
-    }
-    scheduleUpload();
+  /** From now on the last rating may go up and can no longer be taken back. */
+  function release() {
+    lastReview.current = null;
+    if (mounted.current) setUndoable(null);
+  }
+
+  /** Uploads at once what is waiting, after it is stored. */
+  function uploadNow() {
+    release();
+    cancelUploadTimer();
+    void saving.current.then(() => request("upload"));
+  }
+
+  function endSession(message: string) {
+    release();
+    setScreen(HOME);
+    addNotice({ text: message, details: [] });
+    void reload().catch(() => undefined);
+  }
+
+  function onReview(review: PendingReview) {
+    // Held before it is stored: an upload never sees it unprotected.
+    lastReview.current = review.id;
+    setUndoable(review.id);
+    void save(async () => {
+      try {
+        await store.enqueue(review);
+      } catch (e) {
+        console.error("Karteikarten: Bewertung nicht gespeichert", e);
+        endSession("Die Bewertung konnte auf diesem Gerät nicht gespeichert werden. Die Sitzung ist beendet.");
+        return;
+      }
+      // The rating is saved; a failure here only leaves numbers stale.
+      try {
+        await noteRated(review);
+        patchSync({ pending: (await store.queue()).length });
+      } catch (e) {
+        console.error("Karteikarten: Tagesliste nicht gespeichert", e);
+      }
+      scheduleUpload();
+    });
+  }
+
+  function onUndo(id: string): boolean {
+    if (lastReview.current !== id) return false;
+    takenBack.current.add(id);
+    release();
+    void save(async () => {
+      try {
+        await store.removeFromQueue([id]);
+        patchSync({ pending: (await store.queue()).length });
+      } catch (e) {
+        console.error("Karteikarten: Zurückholen nicht gespeichert", e);
+        endSession("Die Bewertung konnte nicht zurückgeholt werden. Die Sitzung ist beendet.");
+      }
+    });
+    return true;
   }
 
   // Start: stored config → decks from the device at once, then sync.
@@ -323,16 +429,15 @@ export function App({
   }, []);
 
   // Visibility, network and the date.
-  const handlers = useRef({ request, cancelUploadTimer, setDay });
-  handlers.current = { request, cancelUploadTimer, setDay };
+  const handlers = useRef({ request, uploadNow });
+  handlers.current = { request, uploadNow };
   useEffect(() => {
     const onVisibility = () => {
       const h = handlers.current;
       if (document.visibilityState === "hidden") {
-        h.cancelUploadTimer();
-        void h.request("upload");
+        h.uploadNow();
       } else if (document.visibilityState === "visible") {
-        h.setDay(today(clock, settingsRef.current));
+        setDay(today(clock, settingsRef.current));
         void h.request("sync");
       }
     };
@@ -342,7 +447,7 @@ export function App({
       void handlers.current.request("sync");
     };
     const onOffline = () => patchSync({ online: false });
-    const timer = setInterval(() => handlers.current.setDay(today(clock, settingsRef.current)), DAY_CHECK_MS);
+    const timer = setInterval(() => setDay(today(clock, settingsRef.current)), DAY_CHECK_MS);
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("online", onOnline);
     window.addEventListener("offline", onOffline);
@@ -354,8 +459,10 @@ export function App({
     };
   }, []);
 
-  const tree = useMemo(() => buildDeckTree(data.notes, day), [data.notes, day]);
-  const all = useMemo(() => countAll(data.notes, day), [data.notes, day]);
+  const plans = useMemo(() => planDay(data.subjects, day, data.start), [data.subjects, day, data.start]);
+  const active = plans.filter((p) => !p.subject.archived || data.includeArchive);
+  const archived = plans.filter((p) => p.subject.archived && !data.includeArchive);
+  const rest = active.reduce((sum, p) => sum + p.due.length + p.fresh.length, 0);
   const warnings = useMemo(() => [...new Set([...data.problems, ...writeBlocked])], [data.problems, writeBlocked]);
 
   function openSetup(reason: GitHubErrorKind | null) {
@@ -364,20 +471,34 @@ export function App({
     setPhase({ kind: "setup", repo: conn.current?.config.repo ?? null, reason });
   }
 
-  function onTapBar() {
+  /** Syncs, or opens the setup if only a new key helps. */
+  function onStatus() {
     if (needsSetup(sync.error)) openSetup(sync.error!.kind);
     else void request("sync");
   }
+
+  function learn(cards: string[], name: string | null, from: Place) {
+    if (cards.length === 0) return;
+    setCounted(false);
+    setScreen({ kind: "lernen", id: ++sessionId.current, cards, name, from });
+  }
+  const learnPlans = (list: Array<Pick<SubjectPlan, "due" | "fresh">>, name: string | null, from: Place) =>
+    learn(orderCards(list, data.settings, rng), name, from);
+  const learnExtra = (list: SubjectPlan[], from: Place) => learn(extraCards(list), "Zusatzrunde", from);
+  /** All due cards of the chapter, then all its new ones, without a daily limit. */
+  const learnChapter = (chapter: Chapter, from: Place) =>
+    learnPlans([{ due: chapter.cards.filter((r) => isDue(r, day)), fresh: chapter.cards.filter(isNew) }], chapter.name, from);
 
   function onConnected(c: Connection) {
     conn.current = c;
     patchSync({ error: null, progress: null });
     setWriteBlocked([]);
-    setScreen({ kind: "stapel" });
+    setScreen(HOME);
+    setSheetOpen(false);
     phaseRef.current = "app";
     setPhase({ kind: "app" });
     prefetchWanted.current = false;
-    void reload()
+    void reload(true)
       .then(() => prefetchImages())
       .catch(() => undefined);
     // Ratings that waited for a new key go up now (the setup just refreshed).
@@ -389,12 +510,14 @@ export function App({
       .catch((e) => console.error("Karteikarten: Warteschlange nicht lesbar", e));
   }
 
-  function exitReview(reason: "back" | "day") {
-    setScreen({ kind: "stapel" });
+  function exitReview(reason: "back" | "home" | "day", from: Place) {
+    uploadNow();
     if (reason === "day") {
-      addNotice({ text: "Neuer Tag: Die Sitzung ist beendet, die Stapel sind neu gezählt.", details: [] });
+      addNotice({ text: "Neuer Tag: Die Sitzung ist beendet, die Karten sind neu gezählt.", details: [] });
     }
-    void reload().catch(() => undefined);
+    // Counted first, so the list does not show the old numbers for a moment.
+    const leave = () => mounted.current && setScreen(reason === "back" ? from : HOME);
+    void reload().then(leave, leave);
   }
 
   if (phase.kind === "start") return <div class="app app-start" />;
@@ -438,41 +561,118 @@ export function App({
     );
   }
 
-  return (
-    <div class="app">
-      <SyncBar
-        state={sync}
-        notice={notices[0] ?? null}
-        moreNotices={Math.max(0, notices.length - 1)}
-        onTap={onTapBar}
-        onDismissNotice={() => setNotices((list) => list.slice(1))}
-      />
-      {screen.kind === "lernen" ? (
+  const messages: Messages = {
+    notice: notices[0] ?? null,
+    moreNotices: Math.max(0, notices.length - 1),
+    onDismiss: () => setNotices((list) => list.slice(1)),
+    warnings,
+  };
+  const status = syncStatus(sync);
+  // Quiet unless something is pending or wrong; a short sync says nothing, a download does.
+  const quiet = status.tone === "ok" || (status.tone === "busy" && !(sync.progress && sync.progress.total > 0));
+
+  if (screen.kind === "lernen") {
+    const { from } = screen;
+    return (
+      <div class="app">
         <Review
-          key={`${screen.deckPath ?? ""}`}
+          key={screen.id}
           notes={data.notes}
-          deckPath={screen.deckPath}
-          deckName={screen.name}
+          ids={screen.cards}
+          name={screen.name}
           settings={data.settings}
           clock={clock}
           rng={rng}
           locked={warnings.length > 0}
           makeResolver={() => backend.images(store, conn.current!.gh, conn.current!.config.repo)}
-          onReview={(r) => void onReview(r)}
-          onExit={exitReview}
+          onReview={onReview}
+          undoable={undoable}
+          onUndo={onUndo}
+          onFinished={() => {
+            setCounted(false);
+            void reload()
+              .catch(() => undefined)
+              .then(() => mounted.current && setCounted(true));
+          }}
+          rest={counted ? rest : null}
+          onRest={() => {
+            uploadNow();
+            learnPlans(active, null, HOME);
+          }}
+          onExtra={
+            extraCards(active).length > 0
+              ? () => {
+                  uploadNow();
+                  learnExtra(active, HOME);
+                }
+              : null
+          }
+          onExit={(reason) => exitReview(reason, from)}
         />
-      ) : (
-        <Decks
-          tree={tree}
-          all={all}
-          warnings={warnings}
-          lastSync={data.lastSync ? formatTime(data.lastSync, clock) : null}
-          expanded={expanded}
-          onToggle={(path, open) => setExpanded((m) => new Map(m).set(path, open))}
-          onStart={(deckPath, name) => setScreen({ kind: "lernen", deckPath, name })}
-          onSetup={() => openSetup(null)}
+      </div>
+    );
+  }
+
+  const open = screen.kind === "fach" ? plans.find((p) => p.subject.key === screen.key) : undefined;
+  if (screen.kind === "fach" && open) {
+    return (
+      <div class="app">
+        <SubjectPage
+          key={screen.key}
+          plan={open}
+          day={day}
+          messages={messages}
+          onBack={() => setScreen({ kind: screen.from })}
+          onChapter={(chapter) => learnChapter(chapter, screen)}
+          onLearn={() => learnPlans([open], open.subject.name, screen)}
+          onExtra={() => learnExtra([open], screen)}
         />
-      )}
+      </div>
+    );
+  }
+  if (screen.kind === "archiv" && archived.length > 0) {
+    return (
+      <div class="app">
+        <Archive
+          plans={archived}
+          messages={messages}
+          onBack={() => setScreen(HOME)}
+          onSubject={(key) => setScreen({ kind: "fach", key, from: "archiv" })}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div class="app">
+      <div class="app-inhalt" inert={sheetOpen}>
+        <Today
+          plans={active}
+          archived={archived}
+          status={quiet ? null : status}
+          messages={messages}
+          onStatus={onStatus}
+          onSettings={() => setSheetOpen(true)}
+          onSubject={(key) => setScreen({ kind: "fach", key, from: "heute" })}
+          onArchive={() => setScreen({ kind: "archiv" })}
+          onLearn={() => learnPlans(active, null, HOME)}
+          onExtra={() => learnExtra(active, HOME)}
+        />
+      </div>
+      <SettingsSheet
+        open={sheetOpen}
+        status={status.text}
+        lastSync={data.lastSync ? formatTime(data.lastSync, clock) : null}
+        busy={sync.busy}
+        includeArchive={data.includeArchive}
+        onIncludeArchive={(on) => {
+          setData((d) => ({ ...d, includeArchive: on }));
+          void store.setMeta({ includeArchive: on }).catch((e) => console.error("Karteikarten: Einstellung nicht gespeichert", e));
+        }}
+        onSync={onStatus}
+        onSetup={() => openSetup(null)}
+        onClose={() => setSheetOpen(false)}
+      />
     </div>
   );
 }

@@ -10,11 +10,12 @@
 
 import { parseNote } from "../core/parser";
 import { parseSettings, type SrSettings } from "../core/settings";
+import { isOverviewPath, parseSubjectInfo } from "../core/subjects";
 import { noteTags, stripBom } from "../core/tags";
 import { applyReviews, reviewQuestionText, type DropReason, type PendingReview } from "../core/writer";
 import { GitHubError, type GitHub, type RepoRef } from "./github";
 import { gitBlobSha } from "./gitsha";
-import type { InflightReview, Store, StoredFile } from "./store";
+import type { InflightReview, Meta, Store, StoredFile } from "./store";
 
 /** The Spaced Repetition plugin's settings: the only file below `.obsidian/` the app reads. */
 export const SETTINGS_PATH = ".obsidian/plugins/obsidian-spaced-repetition/data.json";
@@ -60,6 +61,10 @@ export function isCardFile(text: string, flashcardTags: string[]): boolean {
   return noteTags(stripBom(text)).some((tag) => flashcardTags.some((ft) => tag === ft || tag.startsWith(ft + "/")));
 }
 
+/** Reviews that must not go up yet (the last one can still be taken back). Asked at every attempt. */
+export type Held = () => ReadonlySet<string>;
+const noneHeld: Held = () => new Set();
+
 const emptyReport = (): SyncReport => ({ uploaded: 0, dropped: [], downloadedFiles: 0 });
 
 const missingConfig = () => new GitHubError("Kein Zugang zum Vault-Repo eingerichtet", 0, "auth");
@@ -103,14 +108,14 @@ export class SyncEngine {
     return this.exclusive(() => this.withConfig((repo) => this.doRefresh(repo)));
   }
 
-  upload(): Promise<SyncReport> {
-    return this.exclusive(() => this.doUpload());
+  upload(held: Held = noneHeld): Promise<SyncReport> {
+    return this.exclusive(() => this.doUpload(held));
   }
 
   /** Upload, then refresh. A failed upload skips the refresh and returns its error. */
-  sync(): Promise<SyncReport> {
+  sync(held: Held = noneHeld): Promise<SyncReport> {
     return this.exclusive(async () => {
-      const up = await this.doUpload();
+      const up = await this.doUpload(held);
       if (up.error) return up;
       const down = await this.withConfig((repo) => this.doRefresh(repo));
       const report: SyncReport = { uploaded: up.uploaded, dropped: up.dropped, downloadedFiles: down.downloadedFiles };
@@ -146,7 +151,7 @@ export class SyncEngine {
     const report = emptyReport();
     const head = await gh.headCommit(repo);
     const meta = await store.meta();
-    if (meta.headSha === head.commitSha) {
+    if (meta.headSha === head.commitSha && meta.overviews) {
       await store.setMeta({ lastSync: new Date().toISOString() });
       return report;
     }
@@ -197,7 +202,15 @@ export class SyncEngine {
     }
     if (gone.length > 0) await store.deleteFiles(gone);
 
-    const toLoad = [...notes].filter(([path, sha]) => kept.get(path) !== sha && skipped[path] !== sha).map(([p]) => p);
+    const overviews: NonNullable<Meta["overviews"]> = {};
+    for (const [path, info] of Object.entries(meta.overviews ?? {})) if (notes.has(path)) overviews[path] = info;
+
+    const toLoad = [...notes]
+      .filter(
+        ([path, sha]) =>
+          (kept.get(path) !== sha && skipped[path] !== sha) || (isOverviewPath(path) && overviews[path]?.sha !== sha),
+      )
+      .map(([p]) => p);
     let done = 0;
     this.onProgress?.(done, toLoad.length);
     for (let start = 0; start < toLoad.length; start += REFRESH_CHUNK) {
@@ -208,6 +221,7 @@ export class SyncEngine {
       for (const path of chunk) {
         const sha = notes.get(path)!;
         const text = texts.get(path);
+        if (text !== undefined && isOverviewPath(path)) overviews[path] = { ...parseSubjectInfo(text), sha };
         // Missing text at the same commit means binary or not UTF-8: no card file either way.
         if (text !== undefined && isCardFile(text, flashcardTags)) {
           cards.push({ path, sha, text });
@@ -220,7 +234,7 @@ export class SyncEngine {
       // Each chunk is saved before the next one is loaded, so a cut-off run resumes here.
       if (cards.length > 0) await store.putFiles(cards);
       if (notCards.length > 0) await store.deleteFiles(notCards);
-      await store.setMeta({ skippedNotes: { flashcardTags, shas: skipped } });
+      await store.setMeta({ skippedNotes: { flashcardTags, shas: skipped }, overviews });
       report.downloadedFiles += cards.length;
       done += chunk.length;
       this.onProgress?.(done, toLoad.length);
@@ -245,6 +259,7 @@ export class SyncEngine {
       settingsSha,
       imageIndex,
       imageShas,
+      overviews,
       skippedNotes: { flashcardTags, shas: skipped },
     });
     return report;
@@ -252,13 +267,20 @@ export class SyncEngine {
 
   // --- upload ---
 
-  private async doUpload(): Promise<SyncReport> {
-    // An empty queue needs no GitHub call at all.
-    if ((await this.store.queue()).length === 0) return emptyReport();
+  /** The queue without the held reviews. `held` is asked after reading, so it is never older than the queue. */
+  private async uploadable(held: Held): Promise<PendingReview[]> {
+    const queue = await this.store.queue();
+    const ids = held();
+    return queue.filter((r) => !ids.has(r.id));
+  }
+
+  private async doUpload(held: Held): Promise<SyncReport> {
+    // Nothing to upload needs no GitHub call at all.
+    if ((await this.uploadable(held)).length === 0) return emptyReport();
     return this.withConfig(async (repo, report) => {
       for (let attempt = 0; ; attempt++) {
         try {
-          return await this.uploadOnce(repo, report);
+          return await this.uploadOnce(repo, report, held);
         } catch (e) {
           // The branch moved between reading and writing: start again from the new head.
           if (e instanceof GitHubError && e.kind === "conflict" && attempt < MAX_CONFLICT_RETRIES) continue;
@@ -274,9 +296,9 @@ export class SyncEngine {
    * Throws GitHubError; the queue changes only after the commit, except for reviews found
    * already written by an earlier commit whose response was lost.
    */
-  private async uploadOnce(repo: RepoRef, report: SyncReport): Promise<SyncReport> {
+  private async uploadOnce(repo: RepoRef, report: SyncReport, held: Held): Promise<SyncReport> {
     const { store, gh } = this;
-    const queue = await store.queue();
+    const queue = await this.uploadable(held);
     if (queue.length === 0) return report;
 
     const head = await gh.headCommit(repo);
@@ -356,7 +378,7 @@ export class SyncEngine {
     // (also files whose reviews were all confirmed or dropped). Store them with their blob
     // SHAs, so the notes are current without a refresh and the next refresh does not load
     // them again. headSha stays, so that refresh still runs (other files may have changed).
-    // A failed attempt throws before this point and stores nothing.
+    // A failed attempt throws before this point; it has stored only notes with confirmed reviews.
     const current = paths.filter((p) => texts.has(p)).map((p) => [p, files.get(p) ?? texts.get(p)!] as const);
     if (current.length > 0) {
       const stored = await Promise.all(current.map(async ([path, text]) => ({ path, sha: await gitBlobSha(text), text })));
@@ -397,7 +419,14 @@ export class SyncEngine {
         .questions.filter((q) => reviewQuestionText(q.originalText) === entry.questionText);
       if (matches.length === 1 && matches[0]!.srComment === entry.comment) confirmed.add(r.id);
     }
-    if (confirmed.size > 0) await this.store.removeFromQueue([...confirmed]);
+    if (confirmed.size > 0) {
+      // Their notes are stored first: if this upload fails later, the cards must not look unrated.
+      const paths = new Set(queue.filter((r) => confirmed.has(r.id)).map((r) => r.path));
+      await this.store.putFiles(
+        await Promise.all([...paths].map(async (path) => ({ path, sha: await gitBlobSha(texts.get(path)!), text: texts.get(path)! }))),
+      );
+      await this.store.removeFromQueue([...confirmed]);
+    }
     await this.store.setMeta({ inflight: undefined });
     return confirmed;
   }

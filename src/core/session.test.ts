@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { Clock } from "./clock";
 import { parseNote, type ParsedNote } from "./parser";
 import { buttonLabels, DueHistogram, nextSchedule, Response as Rating } from "./scheduler";
-import { applyQueueLocally, buildDeckTree, Session, type DeckNode } from "./session";
+import { applyQueueLocally, buildDeckTree, cardRefs, Session, type DeckNode } from "./session";
 import { parseSettings, type SrSettings } from "./settings";
 import { applyReviews, reviewQuestionText, type PendingReview } from "./writer";
 
@@ -37,6 +37,15 @@ const card = (front: string, schedule?: string) =>
 const noteText = (deck: string, ...cards: string[]) => `#flashcards/${deck}\n\n${cards.join("\n\n")}\n`;
 const note = (path: string, deck: string, ...cards: string[]): ParsedNote =>
   parseNote(path, noteText(deck, ...cards), settings());
+
+/** A session over a deck and its subdecks (null: everything), due cards first, in file order. */
+function open(notes: ParsedNote[], deck: string | null, s: SrSettings, clock: Clock): Session {
+  const refs = cardRefs(notes).filter(
+    ({ question }) => deck === null || question.deckPaths.some((p) => p === deck || p.startsWith(`${deck}/`)),
+  );
+  const ordered = [...refs.filter((r) => r.card.schedule !== null), ...refs.filter((r) => r.card.schedule === null)];
+  return new Session(notes, ordered.map((r) => r.id), s, clock);
+}
 
 const fronts = (session: Session) => {
   const out: string[] = [];
@@ -109,63 +118,27 @@ describe.skipIf(!existsSync(referenceFile) || !existsSync(dataJsonFile))("buildD
   });
 });
 
-describe("Session: Reihenfolge", () => {
-  it("fällige Karten kommen vor neuen; nicht fällige gar nicht", () => {
-    const notes = [
-      note("A.md", "a", card("N1"), card("D1", OVERDUE), card("N2"), card("D2", DUE_TODAY), card("L1", LATER)),
-    ];
-    const first = new Session(notes, null, settings(), at10(), () => 0);
-    expect(fronts(first)).toEqual(["D1", "D2", "N1", "N2"]);
-    // DueFirstRandom: the rng picks the index within the list.
-    const last = new Session(notes, null, settings(), at10(), () => 0.999);
-    expect(fronts(last)).toEqual(["D2", "D1", "N2", "N1"]);
+describe("Session: Auswahl und Reihenfolge", () => {
+  const notes = [
+    note("A.md", "a", card("N1"), card("D1", OVERDUE), card("N2"), card("D2", DUE_TODAY), card("L1", LATER)),
+    note("B.md", "b", card("B1")),
+  ];
+  const id = (front: string) => cardRefs(notes).find((r) => r.card.front === front)!.id;
+
+  it("zeigt genau die genannten Karten in der genannten Reihenfolge", () => {
+    expect(fronts(new Session(notes, ["B1", "D2", "N1"].map(id), settings(), at10()))).toEqual(["B1", "D2", "N1"]);
   });
 
-  it("PrevDeckComplete_Sequential: ein Stapel nach dem anderen, Unterstapel nach Namen, fällig vor neu je Stapel", () => {
-    const notes = [
-      note("B.md", "b", card("B1", OVERDUE)),
-      note("AY.md", "a/y", card("Y1")),
-      note("A.md", "a", card("A1"), card("A2", OVERDUE)),
-      note("AX.md", "a/x", card("X1", OVERDUE)),
-    ];
-    const session = new Session(notes, null, settings(), at10(), () => 0);
-    expect(fronts(session)).toEqual(["A2", "A1", "X1", "Y1", "B1"]);
+  it("lässt nicht fällige, doppelte und nicht mehr vorhandene Karten weg", () => {
+    const session = new Session(notes, [id("L1"), id("D1"), id("D1"), "gibt es nicht"], settings(), at10());
+    expect(session.progress()).toEqual({ done: 0, total: 1 });
+    expect(fronts(session)).toEqual(["D1"]);
   });
 
-  it("DueFirstSequential nimmt die Karten in Dateireihenfolge", () => {
-    const notes = [note("A.md", "a", card("N1"), card("D1", OVERDUE), card("N2"), card("D2", OVERDUE))];
-    const session = new Session(notes, null, settings({ flashcardCardOrder: "DueFirstSequential" }), at10(), () => 0.999);
-    expect(fronts(session)).toEqual(["D1", "D2", "N1", "N2"]);
-  });
-
-  it("NewFirstSequential nimmt neue Karten zuerst", () => {
-    const notes = [note("A.md", "a", card("N1"), card("D1", OVERDUE), card("N2"))];
-    const session = new Session(notes, null, settings({ flashcardCardOrder: "NewFirstSequential" }), at10());
-    expect(fronts(session)).toEqual(["N1", "N2", "D1"]);
-  });
-
-  it("ein Stapelpfad wählt nur diesen Stapel und seine Unterstapel; eine Karte in zwei Stapeln kommt einmal", () => {
-    const twoDecks = parseNote(
-      "Zwei.md",
-      "---\ntags: [flashcards/a/x, flashcards/b]\n---\n\n" + card("Zwei", OVERDUE) + "\n",
-      settings(),
-    );
-    const notes = [note("B.md", "b", card("B1")), note("A.md", "a", card("A1")), twoDecks];
-    const session = new Session(notes, "flashcards/a", settings(), at10(), () => 0);
-    expect(session.remaining()).toEqual({ due: 1, new: 1 });
-    expect(fronts(session)).toEqual(["A1", "Zwei"]);
-  });
-
-  it("eine Zufallsquelle, die genau 1 liefert, beendet die Sitzung nicht vorzeitig", () => {
-    const notes = [note("A.md", "a", card("N1"), card("D1", OVERDUE), card("D2", DUE_TODAY))];
-    const session = new Session(notes, null, settings(), at10(), () => 1);
-    expect(fronts(session)).toEqual(["D2", "D1", "N1"]);
-  });
-
-  it("unbekannter Stapel ergibt eine leere Sitzung", () => {
-    const session = new Session([note("A.md", "a", card("A1"))], "flashcards/gibtsnicht", settings(), at10());
-    expect(session.current()).toBeNull();
-    expect(session.remaining()).toEqual({ due: 0, new: 0 });
+  it("die Kennung einer Karte bleibt gleich, wenn sie einen Lernstand bekommt; doppelte Fragen haben eigene", () => {
+    const ids = (text: string) => cardRefs([parseNote("A.md", text, settings())]).map((r) => r.id);
+    expect(ids(noteText("a", card("X")))).toEqual(ids(noteText("a", card("X", OVERDUE))));
+    expect(new Set(ids(noteText("a", card("X"), card("X")))).size).toBe(2);
   });
 });
 
@@ -174,7 +147,7 @@ describe("Session: Bewertungen", () => {
     const clock = at10();
     const notes = [note("Ordner/A.md", "a", card("D1", OVERDUE), card("N1"))];
     const s = settings();
-    const session = new Session(notes, null, s, clock, () => 0);
+    const session = open(notes, null, s, clock);
     const ref = session.current()!;
     expect(ref.path).toBe("Ordner/A.md");
     expect(ref.card.front).toBe("D1");
@@ -211,14 +184,14 @@ describe("Session: Bewertungen", () => {
   it("die Sitzung verändert die übergebenen Notizen nicht", () => {
     const notes = [note("A.md", "a", card("D1", OVERDUE))];
     const before = JSON.stringify(notes);
-    new Session(notes, null, settings(), at10()).answer(Rating.Good);
+    open(notes, null, settings(), at10()).answer(Rating.Good);
     expect(JSON.stringify(notes)).toBe(before);
   });
 
   it("eine zweite Bewertung derselben Frage sieht den neuen Kommentar", () => {
     const text = noteText("a", "Die ==Sonne== ist ein ==Stern==.");
     const s = settings();
-    const session = new Session([parseNote("A.md", text, s)], null, s, at10(), () => 0);
+    const session = open([parseNote("A.md", text, s)], null, s, at10());
     const r1 = session.answer(Rating.Good);
     expect(r1.cardIndex).toBe(0);
     expect(r1.seenComment).toBeNull();
@@ -240,13 +213,13 @@ describe("Session: Bewertungen", () => {
     const text = noteText("a", card("D1", OVERDUE), card("D2", OVERDUE), card("N1"));
     const s = settings();
     const clock = at10();
-    const session = new Session([parseNote("A.md", text, s)], null, s, clock, () => 0);
-    expect(session.remaining()).toEqual({ due: 2, new: 1 });
+    const session = open([parseNote("A.md", text, s)], null, s, clock);
+    expect(session.progress()).toEqual({ done: 0, total: 3 });
 
     const r1 = session.answer(Rating.Again);
     expect(r1.newSchedule).toEqual({ due: TODAY, interval: 0, ease: 230 });
     expect(r1.seenComment).toBe("<!--SR:!2026-12-10,3,250-->");
-    expect(session.remaining()).toEqual({ due: 2, new: 1 });
+    expect(session.progress()).toEqual({ done: 0, total: 3 });
     const reviews = [r1];
     const order: string[] = [];
     for (let ref = session.current(); ref !== null && ref.card.front !== "D1"; ref = session.current()) {
@@ -256,14 +229,14 @@ describe("Session: Bewertungen", () => {
     }
     expect(order).toEqual(["D2", "N1"]);
     expect(session.current()!.card.front).toBe("D1");
-    expect(session.remaining()).toEqual({ due: 1, new: 0 });
+    expect(session.progress()).toEqual({ done: 2, total: 3 });
 
     clock.advance(1000);
     const again = session.answer(Rating.Good);
     expect(again.seenComment).toBe("<!--SR:!2026-12-17,0,230-->");
     expect(again.newSchedule).toEqual({ due: "2026-12-19", interval: 2, ease: 230 });
     expect(session.current()).toBeNull();
-    expect(session.remaining()).toEqual({ due: 0, new: 0 });
+    expect(session.progress()).toEqual({ done: 3, total: 3 });
 
     const result = applyReviews(text, [...reviews, again], s);
     expect(result.dropped).toEqual([]);
@@ -272,7 +245,7 @@ describe("Session: Bewertungen", () => {
 
   it("zweimal Again: die Karte kommt erneut ans Ende", () => {
     const notes = [note("A.md", "a", card("D1", OVERDUE), card("D2", OVERDUE))];
-    const session = new Session(notes, null, settings(), at10(), () => 0);
+    const session = open(notes, null, settings(), at10());
     session.answer(Rating.Again); // D1
     expect(session.current()!.card.front).toBe("D2");
     session.answer(Rating.Again); // D2
@@ -285,21 +258,77 @@ describe("Session: Bewertungen", () => {
     expect(session.current()).toBeNull();
   });
 
-  it("remaining zählt fällige und neue Karten der Sitzung", () => {
+  it("progress zählt eine Karte erst, wenn sie die Sitzung verlässt", () => {
     const notes = [note("A.md", "a", card("N1"), card("D1", OVERDUE), card("N2"), card("L1", LATER))];
-    const session = new Session(notes, null, settings(), at10(), () => 0);
-    expect(session.remaining()).toEqual({ due: 1, new: 2 });
+    const session = open(notes, null, settings(), at10());
+    expect(session.progress()).toEqual({ done: 0, total: 3 });
     session.answer(Rating.Good);
-    expect(session.remaining()).toEqual({ due: 0, new: 2 });
+    expect(session.progress()).toEqual({ done: 1, total: 3 });
     session.answer(Rating.Again); // N1 becomes a scheduled card that is due again today
-    expect(session.remaining()).toEqual({ due: 1, new: 1 });
+    expect(session.progress()).toEqual({ done: 1, total: 3 });
   });
 
   it("ohne Karte: current ist null, labels und answer werfen", () => {
-    const session = new Session([], null, settings(), at10());
+    const session = open([], null, settings(), at10());
     expect(session.current()).toBeNull();
     expect(() => session.labels()).toThrow();
     expect(() => session.answer(Rating.Good)).toThrow();
+  });
+});
+
+describe("Session: letzte Karte zurückholen", () => {
+  const text = noteText("a", card("D1", OVERDUE), "Die ==Sonne== ist ein ==Stern==.", card("N1"));
+  const s = settings();
+  const start = (clock: Clock = at10()) => open([parseNote("A.md", text, s)], null, s, clock);
+
+  it.each([Rating.Good, Rating.Again])("stellt nach Bewertung %s alles wieder her und plant dann gleich", (r) => {
+    const session = start();
+    const fresh = start();
+    expect(session.lastReviewId()).toBeNull();
+    const review = session.answer(r);
+    expect(session.lastReviewId()).toBe(review.id);
+    session.undo();
+    expect(session.lastReviewId()).toBeNull();
+    expect(session.current()).toEqual(fresh.current());
+    expect(session.progress()).toEqual(fresh.progress());
+    expect(session.labels()).toEqual(fresh.labels());
+    // From here on both sessions behave the same: order, comments and load balancing.
+    for (let i = 0; i < 4; i++) {
+      const a = session.answer(Rating.Good);
+      const b = fresh.answer(Rating.Good);
+      expect({ ...a, id: "", reviewedAt: "" }).toEqual({ ...b, id: "", reviewedAt: "" });
+    }
+    expect(session.current()).toBeNull();
+  });
+
+  it("geht nur einen Schritt weit", () => {
+    const session = start();
+    session.answer(Rating.Good);
+    session.answer(Rating.Good);
+    session.undo();
+    expect(session.progress()).toEqual({ done: 1, total: 4 });
+    expect(() => session.undo()).toThrow();
+  });
+
+  it("holt auch die letzte Karte der Sitzung und verdeckte Geschwister zurück", () => {
+    const bury = settings({ burySiblingCards: true });
+    const session = open([parseNote("A.md", noteText("a", "Die ==Sonne== ist ein ==Stern==."), bury)], null, bury, at10());
+    session.answer(Rating.Good);
+    expect(session.current()).toBeNull();
+    session.undo();
+    expect(session.progress()).toEqual({ done: 0, total: 2 });
+    expect(session.current()!.card.index).toBe(0);
+  });
+
+  it("bewerten, zurückholen, neu bewerten ergibt genau einen Kommentar mit der zweiten Bewertung", () => {
+    const session = start();
+    session.answer(Rating.Easy);
+    session.undo();
+    const second = session.answer(Rating.Hard);
+    const result = applyReviews(text, [second], s);
+    expect(result.dropped).toEqual([]);
+    expect(result.text.match(/<!--SR:/g)).toHaveLength(1);
+    expect(result.text).toContain(`<!--SR:!${second.newSchedule.due},${second.newSchedule.interval},${second.newSchedule.ease}-->`);
   });
 });
 
@@ -308,24 +337,24 @@ describe("Session: Geschwisterkarten", () => {
 
   it("ohne burySiblingCards kommen beide Lückentextkarten", () => {
     const s = settings({ burySiblingCards: false });
-    const session = new Session([parseNote("A.md", text, s)], null, s, at10(), () => 0);
+    const session = open([parseNote("A.md", text, s)], null, s, at10());
     expect(fronts(session)).toHaveLength(3);
   });
 
   it("mit burySiblingCards fällt die Geschwisterkarte nach der Bewertung weg", () => {
     const s = settings({ burySiblingCards: true });
-    const session = new Session([parseNote("A.md", text, s)], null, s, at10(), () => 0);
-    expect(session.remaining()).toEqual({ due: 0, new: 3 });
+    const session = open([parseNote("A.md", text, s)], null, s, at10());
+    expect(session.progress()).toEqual({ done: 0, total: 3 });
     session.answer(Rating.Good);
-    expect(session.remaining()).toEqual({ due: 0, new: 1 });
+    expect(session.progress()).toEqual({ done: 2, total: 3 });
     expect(session.current()!.card.front).toBe("N1");
   });
 
   it("mit burySiblingCards und Again: Geschwister fallen weg, die Karte selbst kommt wieder", () => {
     const s = settings({ burySiblingCards: true });
-    const session = new Session([parseNote("A.md", text, s)], null, s, at10(), () => 0);
+    const session = open([parseNote("A.md", text, s)], null, s, at10());
     session.answer(Rating.Again);
-    expect(session.remaining()).toEqual({ due: 1, new: 1 });
+    expect(session.progress()).toEqual({ done: 1, total: 3 });
     expect(session.current()!.card.front).toBe("N1");
     session.answer(Rating.Good);
     expect(session.current()!.card.index).toBe(0);
@@ -348,24 +377,24 @@ describe("Session: Lastausgleich mit allen Karten", () => {
   it("das Histogramm enthält auch Karten anderer Stapel", () => {
     const notes = [busy({ "2027-01-10": 2, "2027-01-11": 5, "2027-01-12": 3 }), note("B.md", "b", card("X", overdue))];
     const s = settings();
-    const session = new Session(notes, "flashcards/b", s, at10());
+    const session = open(notes, "flashcards/b", s, at10());
     expect(session.labels()).toEqual({
       [Rating.Easy]: expect.any(String),
-      [Rating.Good]: "24t",
-      [Rating.Hard]: "5t",
-      [Rating.Again]: "1m",
+      [Rating.Good]: "24 Tage",
+      [Rating.Hard]: "5 Tage",
+      [Rating.Again]: "1 Minute",
     });
     expect(session.answer(Rating.Good).newSchedule).toEqual({ due: "2027-01-10", interval: 24, ease: 250 });
 
     // Without the other deck there is nothing to balance against.
-    const alone = new Session([notes[1]!], "flashcards/b", s, at10());
+    const alone = open([notes[1]!], "flashcards/b", s, at10());
     expect(alone.answer(Rating.Good).newSchedule.interval).toBe(25);
   });
 
   it("labels entsprechen buttonLabels mit dem Histogramm aller Karten", () => {
     const notes = [busy({ "2027-01-10": 2, "2027-01-11": 5 }), note("B.md", "b", card("X", overdue))];
     const s = settings();
-    const session = new Session(notes, "flashcards/b", s, at10());
+    const session = open(notes, "flashcards/b", s, at10());
     const all = notes.flatMap((n) => n.questions.flatMap((q) => q.cards.map((c) => c.schedule)));
     expect(session.labels()).toEqual(
       buttonLabels({ due: "2026-12-13", interval: 10, ease: 250 }, TODAY, s, DueHistogram.fromSchedules(all, TODAY)),
@@ -377,7 +406,7 @@ describe("Session: Lastausgleich mit allen Karten", () => {
       busy({ "2027-01-10": 2, "2027-01-11": 2, "2027-01-12": 3 }),
       note("B.md", "b", card("X", overdue), card("Y", overdue)),
     ];
-    const session = new Session(notes, "flashcards/b", settings(), at10(), () => 0);
+    const session = open(notes, "flashcards/b", settings(), at10());
     // Day 24 is not less used than 25, so X stays at 25; then 25 is fuller and Y moves to 24.
     expect(session.answer(Rating.Good).newSchedule.interval).toBe(25);
     expect(session.answer(Rating.Good).newSchedule.interval).toBe(24);
@@ -387,7 +416,7 @@ describe("Session: Lastausgleich mit allen Karten", () => {
 describe("Session: Tageswechsel (Review Focus 5)", () => {
   it("dayChanged wird über Mitternacht wahr", () => {
     const clock = new TestClock(`${TODAY}T23:59:30`);
-    const session = new Session([], null, settings(), clock);
+    const session = open([], null, settings(), clock);
     expect(session.dayChanged()).toBe(false);
     clock.advance(20_000);
     expect(session.dayChanged()).toBe(false);
@@ -398,7 +427,7 @@ describe("Session: Tageswechsel (Review Focus 5)", () => {
   it("mit startOfDay zählt die eigene Tagesgrenze, nicht Mitternacht", () => {
     const s = settings({ startOfDay: "04:30:15" });
     const clock = new TestClock(`${TODAY}T23:59:00`);
-    const session = new Session([], null, s, clock);
+    const session = open([], null, s, clock);
     clock.advance(2 * 60_000); // 00:01 next day: still the same plugin day
     expect(session.dayChanged()).toBe(false);
     clock.advance(4.5 * 3600_000); // 04:31
@@ -407,7 +436,7 @@ describe("Session: Tageswechsel (Review Focus 5)", () => {
 
   it("nach Mitternacht rechnet answer mit dem neuen Tag", () => {
     const clock = new TestClock(`${TODAY}T23:59:00`);
-    const session = new Session([note("A.md", "a", card("N1"))], null, settings(), clock);
+    const session = open([note("A.md", "a", card("N1"))], null, settings(), clock);
     clock.advance(2 * 60_000);
     expect(session.dayChanged()).toBe(true);
     expect(session.answer(Rating.Good).newSchedule).toEqual({ due: "2026-12-21", interval: 3, ease: 250 });
@@ -428,8 +457,8 @@ describe("applyQueueLocally", () => {
   });
 
   it("eine bewertete Karte aus der Warteschlange ist danach nicht mehr fällig", () => {
-    const first = new Session(applyQueueLocally(files, [], s), "flashcards/a", s, at10(), () => 0);
-    expect(first.remaining()).toEqual({ due: 3, new: 0 });
+    const first = open(applyQueueLocally(files, [], s), "flashcards/a", s, at10());
+    expect(first.progress()).toEqual({ done: 0, total: 3 });
     expect(first.current()!.card.front).toBe("D1");
     const queue: PendingReview[] = [first.answer(Rating.Good)];
 
@@ -439,13 +468,13 @@ describe("applyQueueLocally", () => {
       { path: "flashcards/a", total: 3, due: 2, new: 0 },
       { path: "flashcards/b", total: 1, due: 1, new: 0 },
     ]);
-    const restarted = new Session(notes, "flashcards/a", s, at10(), () => 0);
-    expect(restarted.remaining()).toEqual({ due: 2, new: 0 });
+    const restarted = open(notes, "flashcards/a", s, at10());
+    expect(restarted.progress()).toEqual({ done: 0, total: 2 });
     expect(restarted.current()!.card.front).not.toBe("D1");
   });
 
   it("nach einem Neustart sieht die nächste Bewertung derselben Frage den Kommentar im überlagerten Text", () => {
-    const first = new Session(applyQueueLocally(files, [], s), "flashcards/a", s, at10(), () => 0);
+    const first = open(applyQueueLocally(files, [], s), "flashcards/a", s, at10());
     first.answer(Rating.Good); // D1
     const r1 = first.answer(Rating.Good); // cloze card 0
     expect(r1.cardIndex).toBe(0);
@@ -457,7 +486,7 @@ describe("applyQueueLocally", () => {
     const comment = "<!--SR:!2026-12-24,7,250" + OVERDUE + "-->";
     expect(overlaid).toContain(comment);
 
-    const restarted = new Session(notes, "flashcards/a", s, at10(), () => 0);
+    const restarted = open(notes, "flashcards/a", s, at10());
     expect(restarted.current()!.card.front).toBe("D1"); // D1 is not in the queue, so still due
     restarted.answer(Rating.Good);
     expect(restarted.current()!.card.index).toBe(1);
