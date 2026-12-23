@@ -9,7 +9,7 @@ import type { SrSettings } from "./settings";
 import type { Subject } from "./subjects";
 
 /** The last days before the exam are for reviewing, not for new cards. */
-const REVIEW_DAYS = 7;
+export const REVIEW_DAYS = 7;
 /** Size of an extra round if no subject has a daily amount. */
 const EXTRA_WITHOUT_PLAN = 10;
 
@@ -38,6 +38,12 @@ export type DayStart = {
 const allCards = (subject: Subject) => subject.chapters.flatMap((c) => c.cards);
 export const isNew = (ref: CardRef) => ref.card.schedule === null;
 export const isDue = (ref: CardRef, day: string) => ref.card.schedule !== null && ref.card.schedule.due <= day;
+
+export type Counts = { due: number; fresh: number; total: number };
+
+export function countCards(cards: CardRef[], day: string): Counts {
+  return { due: cards.filter((ref) => isDue(ref, day)).length, fresh: cards.filter(isNew).length, total: cards.length };
+}
 
 /**
  * The list for `day`: every card that is new now. After the first sync also those of the

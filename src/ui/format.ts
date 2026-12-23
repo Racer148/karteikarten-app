@@ -1,6 +1,7 @@
 /** Numbers and dates in the words the screens use. */
 
 import type { Clock } from "../core/clock";
+import { REVIEW_DAYS } from "../core/plan";
 import type { SrSettings } from "../core/settings";
 
 export const cardsText = (n: number) => (n === 1 ? "1 Karte" : `${n} Karten`);
@@ -22,6 +23,12 @@ export function examDateText(exam: string | null, examIn: number | null): string
   if (exam === null || examIn === null) return examText(null);
   const date = new Date(`${exam}T12:00:00`).toLocaleDateString("de-DE", { day: "numeric", month: "long" });
   return examIn < 0 ? `Prüfung war am ${date}` : `Prüfung am ${date}, ${inDays(examIn)}`;
+}
+
+/** Where today's number of new cards comes from (dailyNew in core/plan.ts). */
+export function newCardsText(examIn: number | null): string {
+  const goal = examIn !== null && examIn > REVIEW_DAYS ? "eine Woche vor der Prüfung" : "bis zur Prüfung";
+  return `Bei diesem Tempo hast du alle ${goal} durch.`;
 }
 
 export function formatTime(iso: string, clock: Clock): string {

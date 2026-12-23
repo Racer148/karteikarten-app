@@ -23,7 +23,15 @@ export type SubjectInfo = {
 /** Vault path of an overview → its properties. */
 export type Overviews = Record<string, SubjectInfo>;
 
-export type Chapter = { key: string; name: string; cards: CardRef[] };
+export type Chapter = {
+  key: string;
+  name: string;
+  /** Lecture or chapter number, for the list; null if the chapter has none. */
+  number: number | null;
+  /** Only cards from `_System/Quiz/`. */
+  quiz: boolean;
+  cards: CardRef[];
+};
 export type Subject = {
   key: string;
   /** For lists. */
@@ -115,13 +123,17 @@ type Draft = { key: string; folder: string | null; fallback: string; areas: Set<
 const collator = new Intl.Collator("de", { numeric: true });
 
 function chaptersOf(decks: Map<string, CardRef[]>): Chapter[] {
-  return [...decks]
+  const sorted = [...decks]
     .map(([key, cards]) => {
       const paths = new Set(cards.map((c) => c.path.normalize("NFC")));
       const number = /^\d+/.exec(key.split("/").at(-1)!);
+      const named = paths.size === 1 ? /(?:^|[\s_])Kapitel[\s_]+(\d+)/i.exec(baseName([...paths][0]!)) : null;
       return {
-        chapter: { key, name: chapterName(key, paths), cards },
+        name: chapterName(key, paths),
+        key,
+        cards,
         number: number ? Number(number[0]) : Infinity,
+        named: named ? Number(named[1]) : null,
         quiz: [...paths].every(isQuiz),
       };
     })
@@ -129,9 +141,32 @@ function chaptersOf(decks: Map<string, CardRef[]>): Chapter[] {
       (a, b) =>
         (a.number === b.number ? 0 : a.number - b.number) ||
         Number(a.quiz) - Number(b.quiz) ||
-        collator.compare(a.chapter.name, b.chapter.name),
-    )
-    .map((c) => c.chapter);
+        collator.compare(a.name, b.name),
+    );
+  // "10 Kapitel 9 · …" is chapter 9: where files name their chapter, the file number is only the order.
+  const useNamed = sorted.some((c) => c.named !== null);
+  return sorted.map(({ key, name, number, named, quiz, cards }) => ({
+    key,
+    name,
+    number: useNamed ? named : Number.isFinite(number) ? number : null,
+    quiz,
+    cards,
+  }));
+}
+
+/** A row of the chapter list: the study cards, and below them the quiz on the same chapter. */
+export type ChapterGroup = { chapter: Chapter; quiz: Chapter | null };
+
+/** Puts a quiz below the study chapter with its number; without a clear match it stands alone. */
+export function groupChapters(chapters: Chapter[]): ChapterGroup[] {
+  const only = (quiz: boolean, number: number | null) => {
+    const found = number === null ? [] : chapters.filter((c) => c.quiz === quiz && c.number === number);
+    return found.length === 1 ? found[0]! : null;
+  };
+  const partner = (c: Chapter) => (only(c.quiz, c.number) === c ? only(!c.quiz, c.number) : null);
+  return chapters
+    .filter((c) => !c.quiz || partner(c) === null)
+    .map((c) => ({ chapter: c, quiz: c.quiz ? null : partner(c) }));
 }
 
 /** All subjects with cards, by name; chapters by lecture number, study cards before the quiz. */

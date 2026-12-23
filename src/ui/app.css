@@ -12,6 +12,10 @@
   --gedaempft: #66666e;
   --linie: #ececef;
   --flaeche: #f3f3f5;
+  --trenner: #dedee3;
+  /* Bar segments: brighter than the text colours, so they differ at 6px. */
+  --balken-gelernt: #2f9e63;
+  --balken-faellig: #e8912a;
   --flaeche-gedrueckt: #e6e6ea;
   --knopf: #111113;
   --knopf-text: #ffffff;
@@ -44,6 +48,9 @@
     --gedaempft: #9b9ba4;
     --linie: #26262b;
     --flaeche: #1c1c20;
+    --trenner: #34343b;
+    --balken-gelernt: #4fb981;
+    --balken-faellig: #f0b45e;
     --flaeche-gedrueckt: #2a2a30;
     --knopf: #f4f4f6;
     --knopf-text: #0c0c0e;
@@ -176,6 +183,8 @@ h2 { font-size: 22px; line-height: 1.2; letter-spacing: -0.02em; }
 
 .seiten-kopf { flex: none; padding: 4px var(--rand-rechts) 0 var(--rand); }
 .seiten-kopf-oben { padding-top: calc(18px + var(--oben)); }
+.seiten-kopf-unter { padding-bottom: 12px; }
+.seiten-kopf-unter h1 { font-size: 26px; }
 .seiten-kopf > p { margin: 6px 0 0; font-size: 15px; }
 .titel-zeile { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .rund-knopf {
@@ -298,6 +307,60 @@ h2 { font-size: 22px; line-height: 1.2; letter-spacing: -0.02em; }
 .zahlen > * { display: block; }
 .zahlen b { font-weight: 600; color: var(--text); }
 .erledigt { color: var(--gruen); }
+/* The same colours everywhere: due amber, new blue, learned green. */
+.zahlen .faellig, .faellig { color: var(--bernstein); font-weight: 600; }
+.neu { color: var(--blau); }
+
+/* --- One subject: today's cards, then a block per chapter with its quiz indented --- */
+
+.heute-kasten { margin: 0 0 24px; padding: 14px 16px; border: 1px solid var(--linie); border-radius: 18px; }
+.heute-kasten h2, .abschnitt h2 { font-size: 17px; letter-spacing: -0.01em; }
+.heute-kasten dl { margin: 10px 0 0; display: grid; gap: 10px; }
+.heute-kasten dl > div { display: grid; grid-template-columns: 76px 1fr; gap: 12px; align-items: baseline; }
+.heute-kasten dt { font-weight: 600; }
+.heute-kasten dd { margin: 0; font-size: 14px; color: var(--gedaempft); }
+
+.abschnitt { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.abschnitt p { margin: 0; font-size: 14px; color: var(--gruen); }
+
+.kapitel-liste { --einzug: 0px; list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.kapitel-liste.mit-nummern { --einzug: 34px; }
+.kapitel { position: relative; padding: 0 16px; background: var(--flaeche); border-radius: 18px; }
+.kapitel-nummer {
+  position: absolute;
+  top: 13px;
+  left: 16px;
+  font-size: 16px;
+  line-height: 1.3;
+  font-weight: 600;
+  color: var(--gedaempft);
+  pointer-events: none;
+}
+.kapitel-zeile {
+  display: block;
+  width: 100%;
+  min-height: 52px;
+  padding: 13px 0 13px var(--einzug);
+  transition: opacity 140ms;
+}
+.kapitel-zeile:active:not(:disabled) { opacity: 0.5; }
+.kapitel-name { display: block; font-size: 16px; line-height: 1.3; font-weight: 600; letter-spacing: -0.005em; overflow-wrap: anywhere; }
+.kapitel-stand { display: flex; align-items: center; gap: 14px; min-height: 21px; margin-top: 5px; }
+.kapitel-zahlen { flex: none; display: flex; justify-content: flex-end; gap: 10px; min-width: 116px; font-size: 14px; }
+.kapitel-quiz { margin-left: var(--einzug); padding-left: 14px; border-top: 1px solid var(--trenner); }
+.kapitel-quiz .kapitel-zeile { padding-left: 0; }
+.kapitel-quiz .kapitel-name { font-size: 15px; font-weight: 500; }
+.anteil {
+  flex: 1;
+  min-width: 0;
+  height: 6px;
+  display: flex;
+  overflow: hidden;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--blau) 20%, transparent);
+}
+.anteil-gelernt { background: var(--balken-gelernt); }
+.anteil-faellig { background: var(--balken-faellig); }
 
 .leer-text { color: var(--gedaempft); margin: 24px 0; }
 

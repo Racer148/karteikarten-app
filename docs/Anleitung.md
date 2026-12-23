@@ -27,7 +27,8 @@ Nach dem ersten Laden geht alles auch offline. Bewertungen werden gesammelt und 
 **Heute** zeigt jedes laufende Fach, das Karten hat, mit den Tagen bis zur Prüfung, den fälligen Karten und den neuen für heute. Der Knopf unten startet alles zusammen: erst die fälligen, dann die neuen, das Fach mit der nächsten Prüfung zuerst.
 
 - **Neue Karten pro Tag** rechnet die App so aus, dass du sieben Tage vor der Prüfung alle neuen Karten gesehen hast. Den Termin liest sie aus `prüfungstermin` in der `_Übersicht.md` des Fachs. Ohne Termin schlägt sie keine neuen vor.
-- **Ein Fach antippen** zeigt seine Kapitel. Ein Kapitel lernst du ohne Tagesgrenze.
+- **Ein Fach antippen** zeigt oben „Heute dran“ (das startet der Knopf unten) und darunter alle Kapitel, das Quiz eingerückt unter seinem Kapitel. Ein Kapitel oder Quiz antippen lernt es ohne Tagesgrenze.
+- **Farben in den Listen:** Orange heißt fällig (schon gelernt, heute wiederholen), Blau neu (noch nie gelernt), Grün gelernt. Der Balken zeigt die Anteile.
 - **Archiv** sind die Fächer aus dem Ordner `Archiv/`. Sie zählen auf „Heute“ nur mit, wenn du das in den Einstellungen einschaltest.
 - Einen kürzeren Namen für ein Fach trägst du als `kurzname` in den Eigenschaften der `_Übersicht.md` ein.
 

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parseNote } from "./parser";
 import { parseSettings } from "./settings";
-import { buildSubjects, isOverviewPath, parseSubjectInfo, type SubjectInfo } from "./subjects";
+import { buildSubjects, groupChapters, isOverviewPath, parseSubjectInfo, type SubjectInfo } from "./subjects";
 
 const s = parseSettings("{}").settings;
 const note = (path: string, tag: string, ...fronts: string[]) =>
@@ -97,5 +97,34 @@ describe("buildSubjects", () => {
       {},
     );
     expect(subject!.chapters.map((c) => [c.name, c.cards.length])).toEqual([["Grundlagen Thermo", 2]]);
+  });
+});
+
+describe("groupChapters", () => {
+  const groups = (...notes: ReturnType<typeof note>[]) =>
+    groupChapters(buildSubjects(notes, {})[0]!.chapters).map((g) => [g.chapter.number, g.chapter.name, g.quiz?.name ?? null]);
+
+  it("ordnet das Quiz dem Kapitel mit derselben Nummer zu; ohne Kapitel steht es allein", () => {
+    expect(
+      groups(
+        note("Fächer/F/K/02 Zwei.md", "f/02-zwei", "A"),
+        note("Fächer/F/K/Übungen.md", "f/uebungen", "A"),
+        note("_System/Quiz/F/Quiz 02_Zwei_notes.md", "ff/02-zwei-notes", "A"),
+        note("_System/Quiz/F/Quiz 03_Drei_notes.md", "ff/03-drei-notes", "A"),
+      ),
+    ).toEqual([[2, "Zwei", "Quiz: Zwei"], [3, "Quiz: Drei", null], [null, "Übungen", null]]);
+  });
+
+  it("bei zwei Kapiteln oder zwei Quiz mit derselben Nummer geht nichts verloren", () => {
+    const study = (n: string) => note(`Fächer/F/K/02 ${n}.md`, `f/02-${n}`, "A");
+    const quiz = (n: string) => note(`_System/Quiz/F/Quiz 02_${n}_notes.md`, `ff/02-${n}`, "A");
+    expect(groups(study("A"), study("B"), quiz("A"))).toHaveLength(3);
+    expect(groups(study("A"), quiz("A"), quiz("B"))).toHaveLength(3);
+  });
+
+  it("nennt der Dateiname das Kapitel, gilt dessen Nummer statt der Reihenfolge", () => {
+    expect(
+      groups(note("Fächer/F/K/01 Prolog.md", "f/01-prolog", "A"), note("Fächer/F/K/02 Kapitel 1 · Zwei.md", "f/02-kapitel-1", "A")),
+    ).toEqual([[null, "Prolog", null], [1, "Zwei", null]]);
   });
 });

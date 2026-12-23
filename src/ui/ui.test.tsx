@@ -349,10 +349,12 @@ describe("Heute", () => {
 
   it("zeigt je Fach Termin, fällige und neue Karten; der Knopf zählt beide, das Archiv steht für sich", async () => {
     renderApp(storeWith({ files: physics, meta: { overviews } }));
-    expect((await row(/^Physik/)).textContent).toBe("PhysikPrüfung in 17 Tagen1 fällig+ 2 neue");
+    expect((await row(/^Physik/)).textContent).toBe("PhysikPrüfung in 17 Tagen1 fällig2 neu");
     expect(screen.getByRole("button", { name: "3 Karten lernen" })).toBeTruthy();
     expect(screen.queryByText(/Säure|1 Karte lernen/)).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /^Archiv/ }));
+    // The archive row does not say what is inside.
+    expect(screen.queryByText(/Chemie/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Archiv" }));
     fireEvent.click(await row(/^Chemie/));
     expect(await screen.findByRole("button", { name: "1 Karte lernen" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Zurück" }));
@@ -377,9 +379,30 @@ describe("Heute", () => {
     expect(screen.getByText("Prüfung am 3. Januar, in 17 Tagen")).toBeTruthy();
     const chapter = screen.getByRole("button", { name: /^Kraft/ });
     expect(chapter.textContent).toBe("Kraft1 fällig20 neu");
+    // Today's share and why, apart from all cards of the subject.
+    const box = screen.getByRole("heading", { name: "Heute dran" }).parentElement!;
+    expect(box.textContent).toContain("1 fällig");
+    expect(box.textContent).toContain("2 neu");
+    expect(box.textContent).toContain("eine Woche vor der Prüfung");
+    expect(screen.getByText("1 von 21 gelernt")).toBeTruthy();
     fireEvent.click(chapter);
     expect(await screen.findByText("Alt")).toBeTruthy();
     expect(screen.getByText("1 / 21")).toBeTruthy();
+  });
+
+  it("das Quiz steht eingerückt unter seinem Kapitel und lernt nur die Quizkarten", async () => {
+    const quiz: StoredFile = {
+      path: "_System/Quiz/Physik/Quiz 01_Kraft_WS26-27_notes.md",
+      sha: "q",
+      text: note("quiz-physik/01-kraft", card("Quizfrage")),
+    };
+    renderApp(storeWith({ files: [...physics, quiz], meta: { overviews } }));
+    fireEvent.click(await row(/^Physik/));
+    const button = await row(/^Quiz zu Kraft/);
+    expect(button.closest("li")).toBe(screen.getByRole("button", { name: /^Kraft/ }).closest("li"));
+    fireEvent.click(button);
+    expect(await screen.findByText("Quizfrage")).toBeTruthy();
+    expect(screen.getByText("1 / 1")).toBeTruthy();
   });
 
   it("nach der Tagesmenge: „Fertig für heute“, eine Zusatzrunde auf Wunsch, und die Zahlen bleiben nach einem Neustart", async () => {
