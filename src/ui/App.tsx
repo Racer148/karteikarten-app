@@ -15,7 +15,7 @@ import { BOXES, boxCards, sortIntoBoxes, type BoxId } from "../core/boxes";
 import { systemClock, today, type Clock } from "../core/clock";
 import type { ParsedNote } from "../core/parser";
 import { extraCards, isDue, isNew, orderCards, planDay, shuffled, startDay, type DayStart, type SubjectPlan } from "../core/plan";
-import { applyQueueLocally, cardId } from "../core/session";
+import { applyQueueLocally, cardId, type CardRef } from "../core/session";
 import { parseSettings, type SrSettings } from "../core/settings";
 import { buildSubjects, type Chapter, type Subject } from "../core/subjects";
 import type { PendingReview } from "../core/writer";
@@ -91,6 +91,8 @@ type Place =
       from: "heute" | "archiv";
       /** The chosen boxes; absent while the chapters are shown. */
       boxes?: BoxId[];
+      /** Key of the chapter whose boxes are shown; absent for the whole subject. */
+      chapter?: string;
     };
 type Screen =
   | Place
@@ -503,10 +505,11 @@ export function App({
     learn(data.mix ? shuffled(cards, rng) : cards, "Zusatzrunde", from);
   };
   /** Every card of the chosen boxes; those not due yet are only practised. */
-  const learnBoxes = ({ subject }: SubjectPlan, boxes: BoxId[], from: Place) => {
-    const filled = BOXES.filter((b) => boxes.includes(b.id) && sortIntoBoxes(subject)[b.id].length > 0);
+  const learnBoxes = (cards: CardRef[], boxes: BoxId[], from: Place) => {
+    const sorted = sortIntoBoxes(cards);
+    const filled = BOXES.filter((b) => boxes.includes(b.id) && sorted[b.id].length > 0);
     const name = filled.length === 1 ? `Kasten „${filled[0]!.name}“` : "Auswahl";
-    learn(boxCards(subject, boxes, data.mix, rng), name, from, true);
+    learn(boxCards(cards, boxes, data.mix, rng), name, from, true);
   };
   /** The two device settings: kept in memory at once, stored behind it. */
   function setPreference(patch: { includeArchive: boolean } | { mix: boolean }) {
@@ -658,8 +661,9 @@ export function App({
           onExtra={() => learnExtra([open], screen)}
           mixing={mixing}
           boxes={screen.boxes ?? null}
-          onBoxes={(boxes) => setScreen({ ...screen, boxes: boxes ?? undefined })}
-          onLearnBoxes={(boxes) => learnBoxes(open, boxes, screen)}
+          boxChapter={open.subject.chapters.find((c) => c.key === screen.chapter) ?? null}
+          onBoxes={(boxes, chapter) => setScreen({ ...screen, boxes: boxes ?? undefined, chapter: chapter?.key })}
+          onLearnBoxes={(boxes, cards) => learnBoxes(cards, boxes, screen)}
         />
       </div>
     );

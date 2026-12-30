@@ -772,6 +772,39 @@ describe("Kästen", () => {
     expect(store.removeFromQueue).not.toHaveBeenCalled();
   });
 
+  it("ein Kapitel hat eigene Kästen, nur mit seinen Karten; zurück geht es zur Kapitelliste", async () => {
+    const two: StoredFile[] = [
+      { path: "Fächer/Physik/01 Kraft.md", sha: "k", text: note("physik/01-kraft", card("K1", "!2026-12-17,1,210"), card("K2")) },
+      { path: "Fächer/Physik/02 Wärme.md", sha: "w", text: note("physik/02-waerme", card("W1", "!2026-12-17,1,210")) },
+    ];
+    renderApp(storeWith({ files: two }));
+    fireEvent.click(await row(/^Physik/));
+    const content = () => document.querySelector(".inhalt")!;
+    const button = await row(/^Kästen zu Kraft/);
+    content().scrollTop = 120;
+    fireEvent.scroll(content());
+    fireEvent.click(button);
+    expect(await screen.findByRole("heading", { name: "Kraft" })).toBeTruthy();
+    expect(content().scrollTop).toBe(0);
+    fireEvent.click(screen.getByRole("button", { name: "Zurück" }));
+    await screen.findByRole("heading", { name: "Alle Kapitel" });
+    expect(content().scrollTop).toBe(120);
+    fireEvent.click(await row(/^Kästen zu Kraft/));
+    await screen.findByRole("heading", { name: "Kraft" });
+    expect(box(/Schlecht/).closest("label")!.textContent).toContain("1 Karte");
+    fireEvent.click(box(/Neu/));
+    fireEvent.click(await screen.findByRole("button", { name: "2 Karten lernen" }));
+    expect(await screen.findByText("K1")).toBeTruthy();
+    expect(screen.getByText("1 / 2")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Sitzung beenden" }));
+    // Back at the chapter's boxes, then at the list; the subject's boxes hold all cards.
+    expect(await screen.findByRole("heading", { name: "Kraft" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Zurück" }));
+    expect(await screen.findByRole("heading", { name: "Alle Kapitel" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Kästen" }));
+    expect((await screen.findByRole("checkbox", { name: /Schlecht/ })).closest("label")!.textContent).toContain("2 Karten");
+  });
+
   it("Üben geht auch, wenn das Bewerten gesperrt ist", async () => {
     fake.engine.sync.mockResolvedValue(ok({ writeBlocked: ["Gesperrt."] }));
     const store = await openBoxes();

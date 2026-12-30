@@ -11,9 +11,9 @@ const s = parseSettings("{}").settings;
 const withInterval = (schedule: Schedule | null) => ({ card: { schedule } }) as CardRef;
 
 /** One card per interval; null is a new one. */
-function subject(...intervals: Array<number | null>) {
+function cardsWith(...intervals: Array<number | null>) {
   const cards = intervals.map((n, i) => `F${i}::Antwort` + (n === null ? "" : `\n<!--SR:!2027-01-20,${n},250-->`));
-  return buildSubjects([parseNote("Fächer/Anton/K.md", `#flashcards/anton\n\n${cards.join("\n\n")}\n`, s)], {})[0]!;
+  return buildSubjects([parseNote("Fächer/Anton/K.md", `#flashcards/anton\n\n${cards.join("\n\n")}\n`, s)], {})[0]!.chapters.flatMap((c) => c.cards);
 }
 const fronts = (ids: string[]) => ids.map((x) => x.split("\0")[1]!.split("::")[0]);
 
@@ -48,7 +48,7 @@ describe("boxOf", () => {
 });
 
 describe("boxCards", () => {
-  const anton = subject(null, 30, 1, 2, 0, 15, 5);
+  const anton = cardsWith(null, 30, 1, 2, 0, 15, 5);
 
   it("jede Karte liegt in genau einem Kasten", () => {
     const boxes = sortIntoBoxes(anton);

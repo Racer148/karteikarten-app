@@ -1,11 +1,13 @@
 /** The screens outside a session: today's plan, one subject, and the archive. */
 
 import type { ComponentChildren } from "preact";
+import { useLayoutEffect, useRef } from "preact/hooks";
 import { BOXES, sortIntoBoxes, type BoxId } from "../core/boxes";
 import { countCards, type Counts, type SubjectPlan } from "../core/plan";
-import { groupChapters, type Chapter, type Subject } from "../core/subjects";
+import type { CardRef } from "../core/session";
+import { groupChapters, type Chapter } from "../core/subjects";
 import { cardsText, examDateText, examText, newCardsText } from "./format";
-import { BackIcon, CheckIcon, MixIcon, SettingsIcon } from "./icons";
+import { BackIcon, BoxIcon, CheckIcon, MixIcon, SettingsIcon } from "./icons";
 import type { syncStatus } from "./status";
 
 export type Notice = { text: string; details: string[] };
@@ -59,7 +61,14 @@ function Page(props: {
   messages: Messages;
   children: ComponentChildren;
   footer?: ComponentChildren;
+  /** Where the list was scrolled to: read when the page appears, kept up to date after that. */
+  scroll?: { current: number };
 }) {
+  const { scroll } = props;
+  const content = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (scroll) content.current!.scrollTop = scroll.current;
+  }, []);
   return (
     <div class="bildschirm">
       {props.onBack && (
@@ -77,7 +86,7 @@ function Page(props: {
         {props.subtitle && <p class="gedaempft">{props.subtitle}</p>}
         {props.below}
       </header>
-      <div class="inhalt">
+      <div class="inhalt" ref={content} onScroll={scroll && ((e) => (scroll.current = e.currentTarget.scrollTop))}>
         <MessageList {...props.messages} />
         {props.children}
       </div>
@@ -235,25 +244,41 @@ function Progress({ due, fresh, total }: Counts) {
   );
 }
 
-function ChapterRow(props: { chapter: Chapter; asQuizOf?: Chapter; day: string; onOpen: (chapter: Chapter) => void }) {
+function ChapterRow(props: {
+  chapter: Chapter;
+  asQuizOf?: Chapter;
+  day: string;
+  onOpen: (chapter: Chapter) => void;
+  onBoxes: (chapter: Chapter) => void;
+}) {
   const { chapter, asQuizOf } = props;
   const counts = countCards(chapter.cards, props.day);
   const { due, fresh } = counts;
   return (
-    <button type="button" class="kapitel-zeile" disabled={due + fresh === 0} onClick={() => props.onOpen(chapter)}>
-      <span class="kapitel-name">
-        {asQuizOf ? "Quiz " : chapter.name}
-        {asQuizOf && <span class="nur-vorlesen">{`zu ${asQuizOf.name}`}</span>}
-      </span>
-      <span class="kapitel-stand">
-        <Progress {...counts} />
-        <span class="kapitel-zahlen">
-          {due > 0 && <b class="faellig">{`${due} fällig`}</b>}
-          {fresh > 0 && <span class="neu">{`${fresh} neu`}</span>}
-          {due + fresh === 0 && <Done />}
+    <div class="kapitel-reihe">
+      <button type="button" class="kapitel-zeile" disabled={due + fresh === 0} onClick={() => props.onOpen(chapter)}>
+        <span class="kapitel-name">
+          {asQuizOf ? "Quiz " : chapter.name}
+          {asQuizOf && <span class="nur-vorlesen">{`zu ${asQuizOf.name}`}</span>}
         </span>
-      </span>
-    </button>
+        <span class="kapitel-stand">
+          <Progress {...counts} />
+          <span class="kapitel-zahlen">
+            {due > 0 && <b class="faellig">{`${due} fällig`}</b>}
+            {fresh > 0 && <span class="neu">{`${fresh} neu`}</span>}
+            {due + fresh === 0 && <Done />}
+          </span>
+        </span>
+      </button>
+      <button
+        type="button"
+        class="kapitel-kaesten"
+        aria-label={asQuizOf ? `Kästen zum Quiz ${asQuizOf.name}` : `Kästen zu ${chapter.name}`}
+        onClick={() => props.onBoxes(chapter)}
+      >
+        <BoxIcon />
+      </button>
+    </div>
   );
 }
 
@@ -292,10 +317,10 @@ const BOX_INTERVAL: Record<BoxId, string> = {
   neu: "Noch nie gelernt",
 };
 
-/** The subject's cards by how well they are known; any number of boxes can be chosen. */
-function Boxes(props: { subject: Subject; day: string; chosen: BoxId[]; onChoose: (boxes: BoxId[]) => void }) {
+/** The cards by how well they are known; any number of boxes can be chosen. */
+function Boxes(props: { cards: CardRef[]; day: string; chosen: BoxId[]; onChoose: (boxes: BoxId[]) => void }) {
   const { chosen, onChoose } = props;
-  const boxes = sortIntoBoxes(props.subject);
+  const boxes = sortIntoBoxes(props.cards);
   // Far more cards are new than learned: measured against them, the other bars would vanish.
   const largest = Math.max(1, ...BOXES.filter((b) => b.id !== "neu").map((b) => boxes[b.id].length));
   return (
@@ -343,8 +368,8 @@ function Boxes(props: { subject: Subject; day: string; chosen: BoxId[]; onChoose
 }
 
 /** The worst box that holds cards, to start with. */
-const firstChoice = (subject: Subject): BoxId[] => {
-  const boxes = sortIntoBoxes(subject);
+const firstChoice = (cards: CardRef[]): BoxId[] => {
+  const boxes = sortIntoBoxes(cards);
   return BOXES.filter((b) => boxes[b.id].length > 0)
     .slice(0, 1)
     .map((b) => b.id);
@@ -361,17 +386,22 @@ export function SubjectPage(props: {
   mixing: Mixing;
   /** The chosen boxes; null while the chapters are shown. */
   boxes: BoxId[] | null;
-  onBoxes: (boxes: BoxId[] | null) => void;
-  onLearnBoxes: (boxes: BoxId[]) => void;
+  /** The boxes hold only this chapter's cards; null for the whole subject. */
+  boxChapter: Chapter | null;
+  onBoxes: (boxes: BoxId[] | null, chapter: Chapter | null) => void;
+  onLearnBoxes: (boxes: BoxId[], cards: CardRef[]) => void;
 }) {
-  const { plan, day, boxes, mixing } = props;
+  const { plan, day, boxes, boxChapter, mixing } = props;
   const { chapters } = plan.subject;
+  const allCards = chapters.flatMap((c) => c.cards);
+  /** Back from the boxes, the chapter list stands where it was. */
+  const listScroll = useRef(0);
   const views = (
     <div class="ansichten" role="group" aria-label="Karten nach">
-      <button type="button" aria-pressed={boxes === null} onClick={() => props.onBoxes(null)}>
+      <button type="button" aria-pressed={boxes === null} onClick={() => props.onBoxes(null, null)}>
         Kapitel
       </button>
-      <button type="button" aria-pressed={boxes !== null} onClick={() => boxes ?? props.onBoxes(firstChoice(plan.subject))}>
+      <button type="button" aria-pressed={boxes !== null} onClick={() => boxes ?? props.onBoxes(firstChoice(allCards), null)}>
         Kästen
       </button>
     </div>
@@ -384,28 +414,39 @@ export function SubjectPage(props: {
     below: views,
   };
   if (boxes !== null) {
-    const sorted = sortIntoBoxes(plan.subject);
+    const cards = boxChapter?.cards ?? allCards;
+    const sorted = sortIntoBoxes(cards);
     const amount = boxes.reduce((sum, id) => sum + sorted[id].length, 0);
     return (
       <Page
+        key={`kaesten ${boxChapter?.key ?? ""}`}
         {...page}
+        {...(boxChapter && {
+          title: boxChapter.name,
+          subtitle: plan.subject.name,
+          onBack: () => props.onBoxes(null, null),
+          below: undefined,
+        })}
         footer={
           <StartRow {...mixing}>
-            <button type="button" class="knopf" disabled={amount === 0} onClick={() => props.onLearnBoxes(boxes)}>
+            <button type="button" class="knopf" disabled={amount === 0} onClick={() => props.onLearnBoxes(boxes, cards)}>
               {amount === 0 ? "Kasten auswählen" : learnText(amount, mixing.mix)}
             </button>
           </StartRow>
         }
       >
-        <Boxes subject={plan.subject} day={day} chosen={boxes} onChoose={props.onBoxes} />
+        <Boxes cards={cards} day={day} chosen={boxes} onChoose={(chosen) => props.onBoxes(chosen, boxChapter)} />
       </Page>
     );
   }
-  const { fresh, total } = countCards(chapters.flatMap((c) => c.cards), day);
+  const { fresh, total } = countCards(allCards, day);
+  const openBoxes = (chapter: Chapter) => props.onBoxes(firstChoice(chapter.cards), chapter);
   const numbered = chapters.some((c) => c.number !== null);
   return (
     <Page
+      key="kapitel"
       {...page}
+      scroll={listScroll}
       footer={<LearnButton plans={[plan]} mixing={mixing} onLearn={props.onLearn} onExtra={props.onExtra} />}
     >
       <TodayBox plan={plan} />
@@ -421,10 +462,10 @@ export function SubjectPage(props: {
                 {chapter.number}
               </span>
             )}
-            <ChapterRow chapter={chapter} day={day} onOpen={props.onChapter} />
+            <ChapterRow chapter={chapter} day={day} onOpen={props.onChapter} onBoxes={openBoxes} />
             {quiz && (
               <div class="kapitel-quiz">
-                <ChapterRow chapter={quiz} asQuizOf={chapter} day={day} onOpen={props.onChapter} />
+                <ChapterRow chapter={quiz} asQuizOf={chapter} day={day} onOpen={props.onChapter} onBoxes={openBoxes} />
               </div>
             )}
           </li>

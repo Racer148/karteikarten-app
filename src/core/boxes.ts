@@ -5,7 +5,6 @@
 
 import { shuffled } from "./plan";
 import type { CardRef } from "./session";
-import type { Subject } from "./subjects";
 
 /**
  * `upTo` is the longest interval in days. The bounds follow the scheduler: a new card rated
@@ -28,16 +27,16 @@ export function boxOf({ card }: CardRef): BoxId {
   return BOXES.find((b) => b.upTo !== null && schedule.interval <= b.upTo)!.id;
 }
 
-/** The subject's cards by box, in chapter order. */
-export function sortIntoBoxes(subject: Subject): Record<BoxId, CardRef[]> {
+/** The cards by box, in the given order. */
+export function sortIntoBoxes(cards: CardRef[]): Record<BoxId, CardRef[]> {
   const boxes: Record<BoxId, CardRef[]> = { schlecht: [], wackelig: [], mittel: [], gut: [], sicher: [], neu: [] };
-  for (const chapter of subject.chapters) for (const ref of chapter.cards) boxes[boxOf(ref)].push(ref);
+  for (const ref of cards) boxes[boxOf(ref)].push(ref);
   return boxes;
 }
 
 /** The cards of the chosen boxes: worst box first and new cards last, or all mixed. */
-export function boxCards(subject: Subject, chosen: BoxId[], mix: boolean, rng: () => number): string[] {
-  const boxes = sortIntoBoxes(subject);
+export function boxCards(cards: CardRef[], chosen: BoxId[], mix: boolean, rng: () => number): string[] {
+  const boxes = sortIntoBoxes(cards);
   const ids = BOXES.filter((b) => chosen.includes(b.id)).flatMap((b) => boxes[b.id].map((ref) => ref.id));
   return mix ? shuffled(ids, rng) : ids;
 }

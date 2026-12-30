@@ -21,6 +21,7 @@ export const BackIcon = icon(11, 18, 2.2, "M9 2L2 9l7 7");
 export const UndoIcon = icon(19, 18, 1.9, "M6 2L2 6l4 4M2.5 6H12a5 5 0 010 10H7");
 export const CheckIcon = icon(17, 15, 2.4, "M2 8l4.5 5L15 2");
 export const CrossIcon = icon(15, 15, 2.4, "M2.5 2.5l10 10M12.5 2.5l-10 10");
+export const BoxIcon = icon(18, 17, 1.7, "M1.5 8h15v7.5h-15zM3.5 4.7h11M5.5 1.5h7M7 11.5h4");
 export const MixIcon = icon(
   20,
   18,
