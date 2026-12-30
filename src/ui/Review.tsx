@@ -14,7 +14,7 @@ import type { SrSettings } from "../core/settings";
 import type { PendingReview } from "../core/writer";
 import { hydrateImages, renderMarkdown, type CachingImageResolver } from "../render/markdown";
 import { colourCloze, colourTerms } from "../render/terms";
-import { cardsText, ratingText } from "./format";
+import { cardsText, practiceText, ratingText } from "./format";
 import { CheckIcon, CloseIcon, CrossIcon, UndoIcon } from "./icons";
 import { attachSwipe, reducedMotion, type Direction, type Swipe } from "./swipe";
 
@@ -62,15 +62,17 @@ type Showing = {
   /** Tapped options (indices into the quiz's options). */
   chosen: number[];
   revealed: boolean;
+  /** The card is not due yet: known or not, its schedule stays. */
+  practice: boolean;
 };
 
-function newShowing(key: number, ref: CardRef, rng: () => number): Showing {
+function newShowing(key: number, ref: CardRef, practice: boolean, rng: () => number): Showing {
   const quiz = parseQuiz(ref.card);
   let order = quiz && "options" in quiz ? quiz.options.map((_, i) => i) : [];
   if (quiz?.kind === "choice" || quiz?.kind === "order") order = shuffled(order, rng);
   // An unsolved sequence must not happen to stand in the right order.
   if (quiz?.kind === "order" && order.every((o, i) => o === i)) order = [...order.slice(1), order[0]!];
-  return { key, ref, quiz, order, chosen: [], revealed: false };
+  return { key, ref, quiz, order, chosen: [], revealed: false, practice };
 }
 
 /** Null if nothing was tapped. */
@@ -212,6 +214,8 @@ function CardContent(props: {
 export function Review(props: {
   notes: ParsedNote[];
   ids: string[];
+  /** Also show the cards of `ids` that are not due yet, as practice. */
+  practice: boolean;
   /** Name of the chapter or subject; null for the plan of the day. */
   name: string | null;
   settings: SrSettings;
@@ -235,12 +239,12 @@ export function Review(props: {
   onExit: (reason: "back" | "home" | "day") => void;
 }) {
   const { settings, rng } = props;
-  const [session] = useState(() => new Session(props.notes, props.ids, settings, props.clock));
+  const [session] = useState(() => new Session(props.notes, props.ids, settings, props.clock, props.practice));
   const [resolver] = useState(props.makeResolver);
   const nextKey = useRef(1);
   const show = () => {
     const ref = session.current();
-    return ref && newShowing(nextKey.current++, ref, rng);
+    return ref && newShowing(nextKey.current++, ref, session.isEarly(ref), rng);
   };
   const [showing, setShowing] = useState<Showing | null>(show);
   /** The card rated last, as it looked. */
@@ -311,10 +315,14 @@ export function Review(props: {
   }
 
   function rate(r: Rating) {
-    if (leaving.current || swipe.current?.flying() || props.locked || !showing?.revealed) return;
-    // A card shown before midnight and rated after it still counts, scheduled from the new day.
-    const review = session.answer(r);
-    props.onReview(review);
+    if (leaving.current || swipe.current?.flying() || !showing?.revealed) return;
+    if (showing.practice) {
+      session.practise(r !== Rating.Again);
+    } else {
+      if (props.locked) return;
+      // A card shown before midnight and rated after it still counts, scheduled from the new day.
+      props.onReview(session.answer(r));
+    }
     if (session.dayChanged()) {
       exit("day");
       return;
@@ -324,10 +332,11 @@ export function Review(props: {
     setShowing(show());
   }
 
-  const lastReview = session.lastReviewId();
-  const canUndo = lastReview !== null && props.undoable === lastReview && previous.current !== null;
+  const last = session.lastStep();
+  const canUndo = last !== null && (last.reviewId === null || last.reviewId === props.undoable) && previous.current !== null;
   function undo() {
-    if (leaving.current || swipe.current?.flying() || !canUndo || !props.onUndo(lastReview)) return;
+    if (leaving.current || swipe.current?.flying() || !canUndo) return;
+    if (last.reviewId !== null && !props.onUndo(last.reviewId)) return;
     session.undo();
     moveFocus.current = true;
     setShowing({ ...previous.current!, key: nextKey.current++, ref: session.current()! });
@@ -337,7 +346,7 @@ export function Review(props: {
   const handlers = useRef({ rate, reveal });
   handlers.current = { rate, reveal };
   const swipeOn = useRef(false);
-  swipeOn.current = showing?.revealed === true && !props.locked;
+  swipeOn.current = showing?.revealed === true && (showing.practice || !props.locked);
   useEffect(() => {
     if (!areaEl.current || !sheetEl.current) return;
     const attached = attachSwipe(areaEl.current, sheetEl.current, {
@@ -392,9 +401,12 @@ export function Review(props: {
 
   const { done, total } = session.progress();
   const revealed = showing?.revealed === true;
-  const labels = revealed && settings.showIntervalInReviewButtons ? session.labels() : null;
+  const practice = showing?.practice === true;
+  const labels = revealed && !practice && settings.showIntervalInReviewButtons ? session.labels() : null;
   const suggested = showing && answeredRight(showing) === false ? Rating.Again : Rating.Good;
   const verdict = drag && RATINGS.find((x) => x.r === (drag.direction === "left" ? Rating.Again : Rating.Good))!;
+  const buttonText = (key: (typeof RATINGS)[number]["key"]) =>
+    practice && key === "Good" ? "Gewusst" : ratingText(key, settings);
 
   return (
     <div class="bildschirm lernen">
@@ -416,13 +428,13 @@ export function Review(props: {
           <div class="feld-lernen">
             {verdict && (
               <div class={`urteil urteil-${verdict.cls}`} style={{ opacity: drag.share }} aria-hidden="true">
-                {ratingText(verdict.key, settings)}
+                {buttonText(verdict.key)}
                 {labels && <small>{labels[verdict.r]}</small>}
               </div>
             )}
             <div class="karten-flaeche" ref={areaEl} key={showing.key} onClick={tapCard}>
               <article class="karten-blatt" ref={sheetEl} tabIndex={-1}>
-                {props.locked && revealed && (
+                {props.locked && revealed && !practice && (
                   <p class="hinweis hinweis-warnung">Bewerten ist gesperrt, siehe Hinweis auf der Startseite.</p>
                 )}
                 <CardContent showing={showing} settings={settings} resolver={resolver} onTapOption={tapOption} />
@@ -430,18 +442,19 @@ export function Review(props: {
             </div>
           </div>
           <footer class="unten">
+            {revealed && practice && <p class="uebung">{practiceText(showing.ref.card.schedule!.due)}</p>}
             {revealed ? (
-              <div class="bewertung">
-                {RATINGS.map(({ r, key, cls }) => (
+              <div class={`bewertung${practice ? " bewertung-uebung" : ""}`}>
+                {RATINGS.filter(({ r }) => !practice || r === Rating.Again || r === Rating.Good).map(({ r, key, cls }) => (
                   <button
                     key={r}
                     type="button"
                     class={`bewerten bewerten-${cls}${r === suggested ? " vorschlag" : ""}`}
-                    disabled={props.locked}
-                    aria-label={labels ? `${ratingText(key, settings)}, ${labels[r]}` : ratingText(key, settings)}
+                    disabled={props.locked && !practice}
+                    aria-label={labels ? `${buttonText(key)}, ${labels[r]}` : buttonText(key)}
                     onClick={() => rate(r)}
                   >
-                    <span class="bewerten-text">{ratingText(key, settings)}</span>
+                    <span class="bewerten-text">{buttonText(key)}</span>
                     {labels && <small>{labels[r]}</small>}
                   </button>
                 ))}
@@ -454,7 +467,7 @@ export function Review(props: {
           </footer>
         </>
       ) : (
-        <Finish {...props} onExit={exit} total={total} headingRef={doneEl} />
+        <Finish {...props} onExit={exit} total={total} practised={session.practised} headingRef={doneEl} />
       )}
     </div>
   );
@@ -462,6 +475,8 @@ export function Review(props: {
 
 function Finish(props: {
   total: number;
+  /** How many of them were not due yet. */
+  practised: number;
   name: string | null;
   rest: number | null;
   onRest: () => void;
@@ -469,10 +484,12 @@ function Finish(props: {
   onExit: (reason: "home") => void;
   headingRef: { current: HTMLHeadingElement | null };
 }) {
-  const { total, name, rest } = props;
+  const { total, practised, name, rest } = props;
   const all = rest === 0;
   const title = all ? "Fertig für heute" : name === null ? "Geschafft" : `${name} geschafft`;
-  const learned = `${cardsText(total)} gelernt.`;
+  const onlyPractice = practised > 0 && practised === total;
+  const share = practised > 0 && !onlyPractice ? ` Davon ${practised} nur geübt.` : "";
+  const learned = `${cardsText(total)} ${onlyPractice ? "geübt" : "gelernt"}.${share}`;
   return (
     <>
       <div class="fertig">

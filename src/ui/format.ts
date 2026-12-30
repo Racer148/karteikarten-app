@@ -18,10 +18,16 @@ export function examText(examIn: number | null): string {
   return examIn < 0 ? "Prüfung vorbei" : `Prüfung ${inDays(examIn)}`;
 }
 
+const dayAndMonth = (date: string) =>
+  new Date(`${date}T12:00:00`).toLocaleDateString("de-DE", { day: "numeric", month: "long" });
+
+/** Above the buttons of a card that is not due yet. */
+export const practiceText = (due: string) => `Nur Übung, der Termin am ${dayAndMonth(due)} bleibt.`;
+
 /** On the subject's screen: "Prüfung am 5. Februar, in 45 Tagen". */
 export function examDateText(exam: string | null, examIn: number | null): string {
   if (exam === null || examIn === null) return examText(null);
-  const date = new Date(`${exam}T12:00:00`).toLocaleDateString("de-DE", { day: "numeric", month: "long" });
+  const date = dayAndMonth(exam);
   return examIn < 0 ? `Prüfung war am ${date}` : `Prüfung am ${date}, ${inDays(examIn)}`;
 }
 

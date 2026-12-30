@@ -16,6 +16,10 @@
   /* Bar segments: brighter than the text colours, so they differ at 6px. */
   --balken-gelernt: #2f9e63;
   --balken-faellig: #e8912a;
+  --balken-schlecht: #d8453a;
+  --balken-mittel: #d9bd2b;
+  --balken-gut: #8dbb45;
+  --segment: #ffffff;
   --flaeche-gedrueckt: #e6e6ea;
   --knopf: #111113;
   --knopf-text: #ffffff;
@@ -51,6 +55,10 @@
     --trenner: #34343b;
     --balken-gelernt: #4fb981;
     --balken-faellig: #f0b45e;
+    --balken-schlecht: #f0695e;
+    --balken-mittel: #e3d05a;
+    --balken-gut: #a4cc62;
+    --segment: #3a3a42;
     --flaeche-gedrueckt: #2a2a30;
     --knopf: #f4f4f6;
     --knopf-text: #0c0c0e;
@@ -274,6 +282,23 @@ h2 { font-size: 22px; line-height: 1.2; letter-spacing: -0.02em; }
 .text-knopf:active { opacity: 0.5; }
 .fertig-zeile { margin: 0 0 12px; text-align: center; color: var(--gedaempft); font-size: 15px; }
 
+/* A start button with the switch for random order beside it. */
+.start-zeile { display: flex; align-items: center; gap: 10px; }
+.start-zeile .knopf { flex: 1; min-width: 0; }
+.misch-knopf {
+  flex: none;
+  width: 56px;
+  height: 56px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--flaeche);
+  color: var(--gedaempft);
+  transition: transform 140ms var(--aus), background 140ms, color 140ms;
+}
+.misch-knopf:active { transform: scale(0.94); }
+.misch-knopf[aria-pressed="true"] { background: var(--blau-flaeche); color: var(--auf-farbe); }
+
 /* --- Lists --- */
 
 .liste { list-style: none; margin: 0; padding: 0; }
@@ -336,16 +361,32 @@ h2 { font-size: 22px; line-height: 1.2; letter-spacing: -0.02em; }
   color: var(--gedaempft);
   pointer-events: none;
 }
+.kapitel-reihe { display: flex; align-items: center; gap: 8px; }
+/* Opens the boxes of this chapter alone; the row itself starts learning. */
+.kapitel-kaesten {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  margin-right: -8px;
+  display: grid;
+  place-items: center;
+  border-radius: 14px;
+  background: var(--segment);
+  color: var(--gedaempft);
+  transition: transform 140ms var(--aus), opacity 140ms;
+}
+.kapitel-kaesten:active { transform: scale(0.94); opacity: 0.7; }
 .kapitel-zeile {
   display: block;
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   min-height: 52px;
   padding: 13px 0 13px var(--einzug);
   transition: opacity 140ms;
 }
 .kapitel-zeile:active:not(:disabled) { opacity: 0.5; }
 .kapitel-name { display: block; font-size: 16px; line-height: 1.3; font-weight: 600; letter-spacing: -0.005em; overflow-wrap: anywhere; }
-.kapitel-stand { display: flex; align-items: center; gap: 14px; min-height: 21px; margin-top: 5px; }
+.kapitel-stand { display: flex; align-items: center; gap: 12px; min-height: 21px; margin-top: 5px; }
 .kapitel-zahlen { flex: none; display: flex; justify-content: flex-end; gap: 10px; min-width: 116px; font-size: 14px; }
 .kapitel-quiz { margin-left: var(--einzug); padding-left: 14px; border-top: 1px solid var(--trenner); }
 .kapitel-quiz .kapitel-zeile { padding-left: 0; }
@@ -361,6 +402,64 @@ h2 { font-size: 22px; line-height: 1.2; letter-spacing: -0.02em; }
 }
 .anteil-gelernt { background: var(--balken-gelernt); }
 .anteil-faellig { background: var(--balken-faellig); }
+
+/* Chapters or boxes */
+.ansichten { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; margin-top: 14px; padding: 3px; border-radius: 14px; background: var(--flaeche); }
+.ansichten button {
+  min-height: 38px;
+  border-radius: 11px;
+  text-align: center;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--gedaempft);
+  transition: background 140ms, color 140ms;
+}
+.ansichten button[aria-pressed="true"] { background: var(--segment); color: var(--text); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12); }
+
+/* Boxes: from red (not known) to green (known); new cards blue as everywhere, without a bar. */
+.kaesten { list-style: none; margin: 0; padding: 0; display: grid; gap: 7px; }
+.kasten { display: flex; align-items: center; gap: 14px; padding: 8px 16px; background: var(--flaeche); border-radius: 18px; cursor: pointer; --ton: var(--gedaempft); }
+.kasten:has(:checked) { box-shadow: inset 0 0 0 2px var(--text); }
+.kasten:has(:focus-visible) { outline: 2px solid var(--text); outline-offset: 2px; }
+.kasten input {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin: 0;
+  border: 2px solid var(--gedaempft);
+  border-radius: 50%;
+  outline: none;
+}
+.kasten input:checked { background: var(--knopf); border-color: var(--knopf); }
+.kasten input:checked::after {
+  content: "";
+  width: 6px;
+  height: 11px;
+  margin-top: -3px;
+  border: solid var(--knopf-text);
+  border-width: 0 2.4px 2.4px 0;
+  transform: rotate(45deg);
+}
+.kasten-text { flex: 1; min-width: 0; }
+.kasten-kopf, .kasten-unter { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.kasten-name { font-size: 16px; font-weight: 600; letter-spacing: -0.005em; }
+.kasten-anzahl { font-size: 15px; }
+.kasten-unter { font-size: 14px; color: var(--gedaempft); }
+.kasten-balken { display: block; height: 6px; margin: 4px 0 3px; overflow: hidden; border-radius: 3px; background: var(--trenner); }
+.kasten-balken > span { display: block; height: 100%; border-radius: 3px; background: var(--ton); }
+.kasten-schlecht { --ton: var(--balken-schlecht); }
+.kasten-wackelig { --ton: var(--balken-faellig); }
+.kasten-mittel { --ton: var(--balken-mittel); }
+.kasten-gut { --ton: var(--balken-gut); }
+.kasten-sicher { --ton: var(--balken-gelernt); }
+.kasten-neu .kasten-anzahl { color: var(--blau); }
+.kasten-leer { cursor: default; }
+.kasten-leer > * { opacity: 0.45; }
+.kasten-hinweis { margin: 14px 2px 0; font-size: 14px; color: var(--gedaempft); }
 
 .leer-text { color: var(--gedaempft); margin: 24px 0; }
 
@@ -520,6 +619,10 @@ button.wahl-zeile.gewaehlt { box-shadow: inset 0 0 0 2px var(--text); }
 .bewerten.vorschlag { background: var(--blau-flaeche); color: var(--auf-farbe); }
 .bewerten-nochmal.vorschlag { background: var(--rot-flaeche); }
 .bewerten.vorschlag small { color: inherit; }
+
+/* A card that is not due yet: known or not, nothing else. */
+.uebung { margin: 0 0 10px; text-align: center; font-size: 14px; color: var(--gedaempft); }
+.bewertung-uebung { grid-template-columns: 1fr 1fr; }
 
 .fertig { flex: 1; display: flex; flex-direction: column; justify-content: center; padding: 0 var(--rand-rechts) 40px var(--rand); }
 .fertig p { margin: 8px 0 0; }

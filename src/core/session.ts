@@ -145,7 +145,8 @@ export function buildDeckTree(notes: ParsedNote[], today: string): DeckNode[] {
 
 /** The state before the last answer, for `undo`. */
 type Snapshot = {
-  reviewId: string;
+  /** Null for a practised card: there is no review to take back. */
+  reviewId: string | null;
   ref: CardRef;
   queue: CardRef[];
   schedule: Schedule | null;
@@ -155,10 +156,12 @@ type Snapshot = {
 };
 
 /**
- * One review session over the cards `ids`, in this order; ids that no longer exist or are
- * neither due nor new are left out. Works on its own copy of `notes` (all notes, for the
- * histogram); each answer updates that copy so that a later answer to the same question
- * sees the SR comment the writer will produce.
+ * One review session over the cards `ids`, in this order; ids that no longer exist are left
+ * out, and so are cards that are neither due nor new unless `practice` is set. Those are only
+ * practised, like the plugin's cram mode: `practise` leaves their schedule alone. Rated early,
+ * the scheduler would push them far beyond their date. Works on its own copy of `notes` (all
+ * notes, for the histogram); each answer updates that copy so that a later answer to the same
+ * question sees the SR comment the writer will produce.
  */
 export class Session {
   private readonly s: SrSettings;
@@ -167,12 +170,14 @@ export class Session {
   /** The cards still to review, the current one first. */
   private queue: CardRef[];
   private readonly total: number;
+  /** How many cards of the session are only practised. */
+  readonly practised: number;
   private last: Snapshot | null = null;
   private readonly startDay: string;
   private histogram: DueHistogram;
   private histogramDay: string;
 
-  constructor(notes: ParsedNote[], ids: string[], s: SrSettings, clock: Clock) {
+  constructor(notes: ParsedNote[], ids: string[], s: SrSettings, clock: Clock, practice = false) {
     this.s = s;
     this.clock = clock;
     this.startDay = today(clock, s);
@@ -181,9 +186,10 @@ export class Session {
     // DeckTreeFilter.filterForRemainingRepItems (review mode).
     this.queue = [...new Set(ids)].flatMap((id) => {
       const ref = byId.get(id);
-      return ref && (ref.card.schedule === null || isDue(ref.card.schedule, this.startDay)) ? [ref] : [];
+      return ref && (practice || !this.isEarly(ref)) ? [ref] : [];
     });
     this.total = this.queue.length;
+    this.practised = this.queue.filter((ref) => this.isEarly(ref)).length;
     // CardDueDateHistogram.calculateFromDeckTree: every scheduled card of every deck, once.
     this.histogram = this.buildHistogram(this.startDay);
     this.histogramDay = this.startDay;
@@ -195,6 +201,11 @@ export class Session {
    */
   current(): CardRef | null {
     return this.queue[0] ?? null;
+  }
+
+  /** Neither due nor new when the session began: to be practised, not rated. */
+  isEarly({ card }: CardRef): boolean {
+    return card.schedule !== null && !isDue(card.schedule, this.startDay);
   }
 
   /** The interval of each rating for the current card, in words ("3 Tage"). */
@@ -253,9 +264,29 @@ export class Session {
     return review;
   }
 
-  /** The review `undo` would take back, or null. */
-  lastReviewId(): string | null {
-    return this.last?.reviewId ?? null;
+  /**
+   * Moves on without a rating (processReviewCramMode): a known card leaves the session,
+   * another one comes back at its end.
+   */
+  practise(known: boolean): void {
+    const ref = this.requireCurrent();
+    const { question, card } = ref;
+    this.last = {
+      reviewId: null,
+      ref,
+      queue: [...this.queue],
+      schedule: card.schedule,
+      srComment: question.srComment,
+      histogram: this.histogram,
+      histogramDay: this.histogramDay,
+    };
+    this.queue = this.queue.slice(1);
+    if (!known) this.queue.push(ref);
+  }
+
+  /** What `undo` would take back: a review, a practised card (no review id), or nothing. */
+  lastStep(): { reviewId: string | null } | null {
+    return this.last && { reviewId: this.last.reviewId };
   }
 
   /** Takes back the last answer (one step): card, order, counts and histogram are as before it. */

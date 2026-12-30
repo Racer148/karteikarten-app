@@ -117,8 +117,15 @@ export function shuffled<T>(items: readonly T[], rng: () => number): T[] {
 /**
  * All due cards subject by subject (mixed within the subject if the plugin's card order is a
  * random one), then the new cards subject by subject in file order, as they build on each other.
+ * With `mix` all of them in one random order.
  */
-export function orderCards(plans: Array<Pick<SubjectPlan, "due" | "fresh">>, s: SrSettings, rng: () => number): string[] {
+export function orderCards(
+  plans: Array<Pick<SubjectPlan, "due" | "fresh">>,
+  s: SrSettings,
+  rng: () => number,
+  mix = false,
+): string[] {
+  if (mix) return shuffled(plans.flatMap((p) => [...p.due, ...p.fresh]), rng).map((ref) => ref.id);
   const random = /Random/.test(s.flashcardCardOrder);
   return [
     ...plans.flatMap((p) => (random ? shuffled(p.due, rng) : p.due)),

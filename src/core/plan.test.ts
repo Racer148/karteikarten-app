@@ -135,6 +135,18 @@ describe("Reihenfolge und Zusatzrunde", () => {
     expect(fronts(orderCards(plans, s({ flashcardCardOrder: "DueFirstSequential" }), () => 0))).toEqual(["d1", "d2", "d3", "n1", "n2"]);
   });
 
+  it("gemischt: fällige und neue aller Fächer durcheinander, keine fehlt", () => {
+    const plans = planDay(
+      subjects({ Anton: { due: ["a"], fresh: ["A1", "A2"] }, Berta: { due: ["b"] } }, { Anton: "2026-12-23" }),
+      DAY,
+      null,
+    );
+    expect(fronts(orderCards(plans, s(), () => 0))).toEqual(["a", "b", "A1", "A2"]);
+    const mixed = fronts(orderCards(plans, s(), () => 0, true));
+    expect(mixed).not.toEqual(["a", "b", "A1", "A2"]);
+    expect([...mixed].sort()).toEqual(["A1", "A2", "a", "b"]);
+  });
+
   it("weitere neue Karten: noch eine Tagesmenge, ohne Tagesmenge zehn", () => {
     const exam = { Anton: "2027-01-08" };
     const start = startDay(subjects({ Anton: { fresh: range(20, "A") } }, exam), DAY, true, null);

@@ -284,11 +284,11 @@ describe("Session: letzte Karte zurückholen", () => {
   it.each([Rating.Good, Rating.Again])("stellt nach Bewertung %s alles wieder her und plant dann gleich", (r) => {
     const session = start();
     const fresh = start();
-    expect(session.lastReviewId()).toBeNull();
+    expect(session.lastStep()).toBeNull();
     const review = session.answer(r);
-    expect(session.lastReviewId()).toBe(review.id);
+    expect(session.lastStep()).toEqual({ reviewId: review.id });
     session.undo();
-    expect(session.lastReviewId()).toBeNull();
+    expect(session.lastStep()).toBeNull();
     expect(session.current()).toEqual(fresh.current());
     expect(session.progress()).toEqual(fresh.progress());
     expect(session.labels()).toEqual(fresh.labels());
@@ -329,6 +329,43 @@ describe("Session: letzte Karte zurückholen", () => {
     expect(result.dropped).toEqual([]);
     expect(result.text.match(/<!--SR:/g)).toHaveLength(1);
     expect(result.text).toContain(`<!--SR:!${second.newSchedule.due},${second.newSchedule.interval},${second.newSchedule.ease}-->`);
+  });
+});
+
+describe("Session: Üben", () => {
+  const notes = [note("K.md", "a", card("Fällig", OVERDUE), card("Später", LATER), card("Neu"))];
+  const all = cardRefs(notes).map((r) => r.id);
+  const practice = () => new Session(notes, all, settings(), at10(), true);
+
+  it("nimmt auch nicht fällige Karten auf und kennzeichnet nur sie", () => {
+    const session = practice();
+    expect(session.progress().total).toBe(3);
+    expect(session.practised).toBe(1);
+    expect(cardRefs(notes).map((r) => session.isEarly(r))).toEqual([false, true, false]);
+  });
+
+  it("practise lässt Lernstand und Kommentar stehen; nicht gewusst kommt am Ende wieder", () => {
+    const session = practice();
+    session.answer(Rating.Good);
+    const before = structuredClone(session.current()!);
+    session.practise(false);
+    expect(session.progress().done).toBe(1);
+    expect(session.current()!.card.front).toBe("Neu");
+    session.answer(Rating.Good);
+    expect(session.current()!).toEqual(before);
+    session.practise(true);
+    expect(session.current()).toBeNull();
+  });
+
+  it("eine geübte Karte lässt sich zurückholen", () => {
+    const session = practice();
+    session.answer(Rating.Good);
+    session.practise(true);
+    expect(session.lastStep()).toEqual({ reviewId: null });
+    session.undo();
+    expect(session.current()!.card.front).toBe("Später");
+    expect(session.progress().done).toBe(1);
+    expect(session.lastStep()).toBeNull();
   });
 });
 

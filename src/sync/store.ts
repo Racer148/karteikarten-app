@@ -44,6 +44,8 @@ export type Meta = {
   dayStart?: DayStart;
   /** Subjects below `Archiv/` are part of the daily plan. Only on this device. */
   includeArchive?: boolean;
+  /** Sessions show their cards in random order. Only on this device. */
+  mix?: boolean;
   /**
    * Reviews of a commit whose ref update has no confirmed answer: review id → what it wrote.
    * The next upload checks them against the branch before applying anything again.
