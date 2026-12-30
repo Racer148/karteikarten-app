@@ -28,6 +28,10 @@ Nach dem ersten Laden geht alles auch offline. Bewertungen werden gesammelt und 
 
 - **Neue Karten pro Tag** rechnet die App so aus, dass du sieben Tage vor der Prüfung alle neuen Karten gesehen hast. Den Termin liest sie aus `prüfungstermin` in der `_Übersicht.md` des Fachs. Ohne Termin schlägt sie keine neuen vor.
 - **Ein Fach antippen** zeigt oben „Heute dran“ (das startet der Knopf unten) und darunter alle Kapitel, das Quiz eingerückt unter seinem Kapitel. Ein Kapitel oder Quiz antippen lernt es ohne Tagesgrenze.
+- **Mischen:** Der runde Knopf unten rechts bringt alle Karten einer Runde durcheinander, über Kapitel und Fächer hinweg. Er gilt für jede Runde, bis du ihn wieder ausschaltest. Welche Karten drankommen, ändert er nicht.
+- **Kästen:** Im Fach oben von „Kapitel“ auf „Kästen“ umschalten. Dort liegen alle Karten danach sortiert, wie gut du sie kannst: 1 Schlecht (Abstand höchstens 1 Tag), 2 Wackelig (2 bis 3 Tage), 3 Mittel (4 bis 9), 4 Gut (10 bis 20), 5 Sicher (ab 21) und Neu. Einen oder mehrere Kästen antippen und unten starten.
+  - Fällige und neue Karten bewertest du wie immer, sie wandern dabei in einen anderen Kasten.
+  - Karten, die noch nicht fällig sind, übst du nur („Nochmal“ oder „Gewusst“). Ihr Termin und ihr Kasten bleiben, denn zu frühes Bewerten würde den nächsten Termin viel zu weit nach hinten schieben.
 - **Farben in den Listen:** Orange heißt fällig (schon gelernt, heute wiederholen), Blau neu (noch nie gelernt), Grün gelernt. Der Balken zeigt die Anteile.
 - **Archiv** sind die Fächer aus dem Ordner `Archiv/`. Sie zählen auf „Heute“ nur mit, wenn du das in den Einstellungen einschaltest.
 - Einen kürzeren Namen für ein Fach trägst du als `kurzname` in den Eigenschaften der `_Übersicht.md` ein.

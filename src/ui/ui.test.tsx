@@ -616,7 +616,7 @@ describe("Lernen", () => {
     renderApp(storeWith({ files: [{ path: "B/K.md", sha: "k", text: "#flashcards/bilder\n\nBild ![[a.png]]::Antwort\n" }] }));
     // The background prefetch makes the first resolver, the session the second.
     await waitFor(() => expect(fake.resolvers[0]?.dispose).toHaveBeenCalled());
-    await openChapter(/^Bilder/, /^K/);
+    await openChapter(/^Bilder/, /^K(?!apitel|ästen)/);
     expect(fake.resolvers).toHaveLength(2);
     const session = fake.resolvers[1]!;
     await waitFor(() => expect(session).toHaveBeenCalledWith("a.png", "B/K.md"));
@@ -671,6 +671,119 @@ describe("Lernen", () => {
     const good = await screen.findByRole("button", { name: /^Gut/ });
     expect((good as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText(/Bewerten ist gesperrt/)).toBeTruthy();
+  });
+});
+
+describe("Mischen", () => {
+  const mix = () => screen.getByRole("button", { name: "Mischen" });
+  const files: StoredFile[] = [
+    { path: "Fach/Karten.md", sha: "a", text: note("fach", card("Alt", "!2026-12-10,3,250"), card("Neu 1"), card("Neu 2")) },
+  ];
+
+  it("ist aus, gilt eingeschaltet für jede Sitzung und bleibt gespeichert", async () => {
+    const store = storeWith({ files });
+    const { unmount } = renderApp(store);
+    await row(/^Fach/);
+    expect(mix().getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(mix());
+    expect(await screen.findByRole("button", { name: "1 Karte gemischt lernen" })).toBeTruthy();
+    await waitFor(async () => expect((await store.meta()).mix).toBe(true));
+    unmount();
+
+    renderApp(store);
+    await openChapter(/^Fach/);
+    // The due card would be first without mixing.
+    expect(await screen.findByText("Neu 1")).toBeTruthy();
+    expect(screen.getByText("1 / 3")).toBeTruthy();
+  });
+});
+
+describe("Kästen", () => {
+  const files: StoredFile[] = [
+    {
+      path: "Fach/Karten.md",
+      sha: "a",
+      text: note(
+        "fach",
+        card("Schlecht fällig", "!2026-12-17,1,210"),
+        card("Schlecht später", "!2026-12-18,1,210"),
+        card("Gut später", "!2026-12-30,15,250"),
+        card("Neu"),
+      ),
+    },
+  ];
+  async function openBoxes(store = storeWith({ files })) {
+    renderApp(store);
+    fireEvent.click(await row(/^Fach/));
+    fireEvent.click(await screen.findByRole("button", { name: "Kästen" }));
+    await screen.findByRole("checkbox", { name: /Schlecht/ });
+    return store;
+  }
+  const box = (name: RegExp) => screen.getByRole("checkbox", { name }) as HTMLInputElement;
+
+  it("zeigt jeden Kasten mit Anzahl; der schlechteste ist gewählt, leere sind gesperrt", async () => {
+    await openBoxes();
+    expect(screen.getAllByRole("checkbox")).toHaveLength(6);
+    expect(box(/Schlecht/).closest("label")!.textContent).toBe("1 · Schlecht2 KartenAbstand höchstens 1 Tag1 fällig");
+    expect(box(/Schlecht/).checked).toBe(true);
+    expect(box(/Mittel/).disabled).toBe(true);
+    expect(screen.getByRole("button", { name: "2 Karten lernen" })).toBeTruthy();
+    fireEvent.click(box(/Gut/));
+    expect(await screen.findByRole("button", { name: "3 Karten lernen" })).toBeTruthy();
+    fireEvent.click(box(/Gut/));
+    fireEvent.click(box(/Schlecht/));
+    const none = await screen.findByRole("button", { name: "Kasten auswählen" });
+    expect((none as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("fällige Karten zählen, nicht fällige werden nur geübt; danach geht es zurück zu den Kästen", async () => {
+    const store = await openBoxes();
+    fireEvent.click(screen.getByRole("button", { name: "2 Karten lernen" }));
+    await screen.findByText("Schlecht fällig");
+    await reveal();
+    await rate(/^Gut/);
+    await screen.findByText("Schlecht später");
+    await reveal();
+    expect(await screen.findByText("Nur Übung, der Termin am 18. Dezember bleibt.")).toBeTruthy();
+    expect([...document.querySelectorAll(".bewerten-text")].map((el) => el.textContent)).toEqual(["Nochmal", "Gewusst"]);
+    await rate(/^Nochmal/);
+    // Not known: it comes back, still without a rating.
+    await reveal();
+    await rate(/^Gewusst/);
+    expect(await screen.findByText("2 Karten gelernt. Davon 1 nur geübt.")).toBeTruthy();
+    expect(store.enqueue).toHaveBeenCalledTimes(1);
+    expect(enqueued(store)[0]!.questionText).toContain("Schlecht fällig");
+    fireEvent.click(screen.getByRole("button", { name: "Sitzung beenden" }));
+    expect(await screen.findByRole("button", { name: "Kästen", pressed: true })).toBeTruthy();
+  });
+
+  it("eine geübte Karte lässt sich zurückholen, die Bewertung davor bleibt", async () => {
+    const store = await openBoxes();
+    fireEvent.click(screen.getByRole("button", { name: "2 Karten lernen" }));
+    await screen.findByText("Schlecht fällig");
+    await reveal();
+    await rate(/^Gut/);
+    await screen.findByText("Schlecht später");
+    await reveal();
+    await rate(/^Gewusst/);
+    fireEvent.click(await screen.findByRole("button", { name: "Letzte Karte zurückholen" }));
+    expect(await screen.findByText("Antwort Schlecht später")).toBeTruthy();
+    await waitFor(async () => expect(await store.queue()).toHaveLength(1));
+    expect(store.removeFromQueue).not.toHaveBeenCalled();
+  });
+
+  it("Üben geht auch, wenn das Bewerten gesperrt ist", async () => {
+    fake.engine.sync.mockResolvedValue(ok({ writeBlocked: ["Gesperrt."] }));
+    const store = await openBoxes();
+    await screen.findByText("Gesperrt.");
+    fireEvent.click(box(/Schlecht/));
+    fireEvent.click(box(/Gut/));
+    fireEvent.click(await screen.findByRole("button", { name: "1 Karte lernen" }));
+    await screen.findByText("Gut später");
+    await reveal();
+    await rate(/^Gewusst/);
+    expect(await screen.findByText("1 Karte geübt.")).toBeTruthy();
+    expect(store.enqueue).not.toHaveBeenCalled();
   });
 });
 

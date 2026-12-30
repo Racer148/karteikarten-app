@@ -11,9 +11,10 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { BOXES, boxCards, sortIntoBoxes, type BoxId } from "../core/boxes";
 import { systemClock, today, type Clock } from "../core/clock";
 import type { ParsedNote } from "../core/parser";
-import { extraCards, isDue, isNew, orderCards, planDay, startDay, type DayStart, type SubjectPlan } from "../core/plan";
+import { extraCards, isDue, isNew, orderCards, planDay, shuffled, startDay, type DayStart, type SubjectPlan } from "../core/plan";
 import { applyQueueLocally, cardId } from "../core/session";
 import { parseSettings, type SrSettings } from "../core/settings";
 import { buildSubjects, type Chapter, type Subject } from "../core/subjects";
@@ -76,11 +77,21 @@ type Data = {
   /** Which cards were new when the day began; null until the first sync or rating of the day. */
   start: DayStart | null;
   includeArchive: boolean;
+  mix: boolean;
   settings: SrSettings;
   problems: string[];
   lastSync: string | null;
 };
-type Place = { kind: "heute" } | { kind: "archiv" } | { kind: "fach"; key: string; from: "heute" | "archiv" };
+type Place =
+  | { kind: "heute" }
+  | { kind: "archiv" }
+  | {
+      kind: "fach";
+      key: string;
+      from: "heute" | "archiv";
+      /** The chosen boxes; absent while the chapters are shown. */
+      boxes?: BoxId[];
+    };
 type Screen =
   | Place
   | {
@@ -88,6 +99,7 @@ type Screen =
       /** New for every session. */
       id: number;
       cards: string[];
+      practice: boolean;
       name: string | null;
       from: Place;
     };
@@ -117,6 +129,7 @@ export function App({
     subjects: [],
     start: null,
     includeArchive: false,
+    mix: false,
     settings: DEFAULT_SETTINGS,
     problems: [],
     lastSync: null,
@@ -206,6 +219,7 @@ export function App({
         subjects,
         start,
         includeArchive: meta.includeArchive ?? false,
+        mix: meta.mix ?? false,
         settings,
         problems,
         lastSync: meta.lastSync ?? null,
@@ -477,14 +491,29 @@ export function App({
     else void request("sync");
   }
 
-  function learn(cards: string[], name: string | null, from: Place) {
+  function learn(cards: string[], name: string | null, from: Place, practice = false) {
     if (cards.length === 0) return;
     setCounted(false);
-    setScreen({ kind: "lernen", id: ++sessionId.current, cards, name, from });
+    setScreen({ kind: "lernen", id: ++sessionId.current, cards, practice, name, from });
   }
   const learnPlans = (list: Array<Pick<SubjectPlan, "due" | "fresh">>, name: string | null, from: Place) =>
-    learn(orderCards(list, data.settings, rng), name, from);
-  const learnExtra = (list: SubjectPlan[], from: Place) => learn(extraCards(list), "Zusatzrunde", from);
+    learn(orderCards(list, data.settings, rng, data.mix), name, from);
+  const learnExtra = (list: SubjectPlan[], from: Place) => {
+    const cards = extraCards(list);
+    learn(data.mix ? shuffled(cards, rng) : cards, "Zusatzrunde", from);
+  };
+  /** Every card of the chosen boxes; those not due yet are only practised. */
+  const learnBoxes = ({ subject }: SubjectPlan, boxes: BoxId[], from: Place) => {
+    const filled = BOXES.filter((b) => boxes.includes(b.id) && sortIntoBoxes(subject)[b.id].length > 0);
+    const name = filled.length === 1 ? `Kasten „${filled[0]!.name}“` : "Auswahl";
+    learn(boxCards(subject, boxes, data.mix, rng), name, from, true);
+  };
+  /** The two device settings: kept in memory at once, stored behind it. */
+  function setPreference(patch: { includeArchive: boolean } | { mix: boolean }) {
+    setData((d) => ({ ...d, ...patch }));
+    void store.setMeta(patch).catch((e) => console.error("Karteikarten: Einstellung nicht gespeichert", e));
+  }
+  const mixing = { mix: data.mix, onMix: (mix: boolean) => setPreference({ mix }) };
   /** All due cards of the chapter, then all its new ones, without a daily limit. */
   const learnChapter = (chapter: Chapter, from: Place) =>
     learnPlans([{ due: chapter.cards.filter((r) => isDue(r, day)), fresh: chapter.cards.filter(isNew) }], chapter.name, from);
@@ -579,6 +608,7 @@ export function App({
           key={screen.id}
           notes={data.notes}
           ids={screen.cards}
+          practice={screen.practice}
           name={screen.name}
           settings={data.settings}
           clock={clock}
@@ -626,6 +656,10 @@ export function App({
           onChapter={(chapter) => learnChapter(chapter, screen)}
           onLearn={() => learnPlans([open], open.subject.name, screen)}
           onExtra={() => learnExtra([open], screen)}
+          mixing={mixing}
+          boxes={screen.boxes ?? null}
+          onBoxes={(boxes) => setScreen({ ...screen, boxes: boxes ?? undefined })}
+          onLearnBoxes={(boxes) => learnBoxes(open, boxes, screen)}
         />
       </div>
     );
@@ -657,6 +691,7 @@ export function App({
           onArchive={() => setScreen({ kind: "archiv" })}
           onLearn={() => learnPlans(active, null, HOME)}
           onExtra={() => learnExtra(active, HOME)}
+          mixing={mixing}
         />
       </div>
       <SettingsSheet
@@ -665,10 +700,7 @@ export function App({
         lastSync={data.lastSync ? formatTime(data.lastSync, clock) : null}
         busy={sync.busy}
         includeArchive={data.includeArchive}
-        onIncludeArchive={(on) => {
-          setData((d) => ({ ...d, includeArchive: on }));
-          void store.setMeta({ includeArchive: on }).catch((e) => console.error("Karteikarten: Einstellung nicht gespeichert", e));
-        }}
+        onIncludeArchive={(includeArchive) => setPreference({ includeArchive })}
         onSync={onStatus}
         onSetup={() => openSetup(null)}
         onClose={() => setSheetOpen(false)}

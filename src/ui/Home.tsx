@@ -1,10 +1,11 @@
 /** The screens outside a session: today's plan, one subject, and the archive. */
 
 import type { ComponentChildren } from "preact";
+import { BOXES, sortIntoBoxes, type BoxId } from "../core/boxes";
 import { countCards, type Counts, type SubjectPlan } from "../core/plan";
-import { groupChapters, type Chapter } from "../core/subjects";
+import { groupChapters, type Chapter, type Subject } from "../core/subjects";
 import { cardsText, examDateText, examText, newCardsText } from "./format";
-import { BackIcon, CheckIcon, SettingsIcon } from "./icons";
+import { BackIcon, CheckIcon, MixIcon, SettingsIcon } from "./icons";
 import type { syncStatus } from "./status";
 
 export type Notice = { text: string; details: string[] };
@@ -114,23 +115,45 @@ function SubjectRow({ plan, onOpen }: { plan: SubjectPlan; onOpen: () => void })
 
 const amountOf = (plans: SubjectPlan[]) => plans.reduce((sum, p) => sum + p.due.length + p.fresh.length, 0);
 
+/** Random order for every session, wherever it is started. */
+export type Mixing = { mix: boolean; onMix: (on: boolean) => void };
+
+/** A button that starts a session, with the switch for the order beside it. */
+function StartRow({ mix, onMix, children }: Mixing & { children: ComponentChildren }) {
+  return (
+    <div class="start-zeile">
+      {children}
+      <button type="button" class="misch-knopf" aria-label="Mischen" aria-pressed={mix} onClick={() => onMix(!mix)}>
+        <MixIcon />
+      </button>
+    </div>
+  );
+}
+
+const learnText = (amount: number, mix: boolean) => `${cardsText(amount)}${mix ? " gemischt" : ""} lernen`;
+
 /** The main button: today's amount, an extra round once that is done, or nothing. */
-function LearnButton({ plans, onLearn, onExtra }: { plans: SubjectPlan[]; onLearn: () => void; onExtra: () => void }) {
+function LearnButton(props: { plans: SubjectPlan[]; mixing: Mixing; onLearn: () => void; onExtra: () => void }) {
+  const { plans, mixing, onLearn, onExtra } = props;
   const amount = amountOf(plans);
   if (amount > 0) {
     return (
-      <button type="button" class="knopf" onClick={onLearn}>
-        {`${cardsText(amount)} lernen`}
-      </button>
+      <StartRow {...mixing}>
+        <button type="button" class="knopf" onClick={onLearn}>
+          {learnText(amount, mixing.mix)}
+        </button>
+      </StartRow>
     );
   }
   return (
     <>
       <p class="fertig-zeile">Fertig für heute</p>
       {plans.some((p) => p.more.length > 0) && (
-        <button type="button" class="knopf knopf-zweit" onClick={onExtra}>
-          Weitere neue Karten
-        </button>
+        <StartRow {...mixing}>
+          <button type="button" class="knopf knopf-zweit" onClick={onExtra}>
+            Weitere neue Karten
+          </button>
+        </StartRow>
       )}
     </>
   );
@@ -147,6 +170,7 @@ export function Today(props: {
   onArchive: () => void;
   onLearn: () => void;
   onExtra: () => void;
+  mixing: Mixing;
 }) {
   const { plans, archived, status } = props;
   const empty = plans.length === 0 && archived.length === 0;
@@ -169,7 +193,7 @@ export function Today(props: {
         </div>
       }
       messages={props.messages}
-      footer={plans.length > 0 && <LearnButton plans={plans} onLearn={props.onLearn} onExtra={props.onExtra} />}
+      footer={plans.length > 0 && <LearnButton plans={plans} mixing={props.mixing} onLearn={props.onLearn} onExtra={props.onExtra} />}
     >
       {empty && <p class="leer-text">Noch keine Karten auf diesem Gerät. Nach dem nächsten Abgleich stehen hier deine Fächer.</p>}
       <ul class="liste">
@@ -259,6 +283,73 @@ function TodayBox({ plan }: { plan: SubjectPlan }) {
   );
 }
 
+const BOX_INTERVAL: Record<BoxId, string> = {
+  schlecht: "Abstand höchstens 1 Tag",
+  wackelig: "2 bis 3 Tage",
+  mittel: "4 bis 9 Tage",
+  gut: "10 bis 20 Tage",
+  sicher: "ab 3 Wochen",
+  neu: "Noch nie gelernt",
+};
+
+/** The subject's cards by how well they are known; any number of boxes can be chosen. */
+function Boxes(props: { subject: Subject; day: string; chosen: BoxId[]; onChoose: (boxes: BoxId[]) => void }) {
+  const { chosen, onChoose } = props;
+  const boxes = sortIntoBoxes(props.subject);
+  // Far more cards are new than learned: measured against them, the other bars would vanish.
+  const largest = Math.max(1, ...BOXES.filter((b) => b.id !== "neu").map((b) => boxes[b.id].length));
+  return (
+    <>
+      <ul class="kaesten">
+        {BOXES.map(({ id, name, number }) => {
+          const amount = boxes[id].length;
+          const { due } = countCards(boxes[id], props.day);
+          const on = chosen.includes(id);
+          return (
+            <li key={id}>
+              <label class={`kasten kasten-${id}${amount === 0 ? " kasten-leer" : ""}`}>
+                <input
+                  type="checkbox"
+                  checked={on && amount > 0}
+                  disabled={amount === 0}
+                  onChange={() => onChoose(on ? chosen.filter((b) => b !== id) : [...chosen, id])}
+                />
+                <span class="kasten-text">
+                  <span class="kasten-kopf">
+                    <span class="kasten-name">{number === null ? name : `${number} · ${name}`}</span>
+                    <span class="kasten-anzahl">{cardsText(amount)}</span>
+                  </span>
+                  {id !== "neu" && (
+                    <span class="kasten-balken" aria-hidden="true">
+                      <span style={{ width: `${(amount / largest) * 100}%` }} />
+                    </span>
+                  )}
+                  <span class="kasten-unter">
+                    <span>{BOX_INTERVAL[id]}</span>
+                    {due > 0 && <span class="faellig">{`${due} fällig`}</span>}
+                  </span>
+                </span>
+              </label>
+            </li>
+          );
+        })}
+      </ul>
+      <p class="kasten-hinweis">
+        „Gut“ bringt eine Karte nach und nach weiter, „Schwer“ zurück, „Nochmal“ wieder in Kasten 1. Noch nicht fällige
+        Karten übst du hier nur, ihr Termin ändert sich nicht.
+      </p>
+    </>
+  );
+}
+
+/** The worst box that holds cards, to start with. */
+const firstChoice = (subject: Subject): BoxId[] => {
+  const boxes = sortIntoBoxes(subject);
+  return BOXES.filter((b) => boxes[b.id].length > 0)
+    .slice(0, 1)
+    .map((b) => b.id);
+};
+
 export function SubjectPage(props: {
   plan: SubjectPlan;
   day: string;
@@ -267,18 +358,55 @@ export function SubjectPage(props: {
   onChapter: (chapter: Chapter) => void;
   onLearn: () => void;
   onExtra: () => void;
+  mixing: Mixing;
+  /** The chosen boxes; null while the chapters are shown. */
+  boxes: BoxId[] | null;
+  onBoxes: (boxes: BoxId[] | null) => void;
+  onLearnBoxes: (boxes: BoxId[]) => void;
 }) {
-  const { plan, day } = props;
+  const { plan, day, boxes, mixing } = props;
   const { chapters } = plan.subject;
+  const views = (
+    <div class="ansichten" role="group" aria-label="Karten nach">
+      <button type="button" aria-pressed={boxes === null} onClick={() => props.onBoxes(null)}>
+        Kapitel
+      </button>
+      <button type="button" aria-pressed={boxes !== null} onClick={() => boxes ?? props.onBoxes(firstChoice(plan.subject))}>
+        Kästen
+      </button>
+    </div>
+  );
+  const page = {
+    title: plan.subject.title,
+    subtitle: examDateText(plan.subject.exam, plan.examIn),
+    onBack: props.onBack,
+    messages: props.messages,
+    below: views,
+  };
+  if (boxes !== null) {
+    const sorted = sortIntoBoxes(plan.subject);
+    const amount = boxes.reduce((sum, id) => sum + sorted[id].length, 0);
+    return (
+      <Page
+        {...page}
+        footer={
+          <StartRow {...mixing}>
+            <button type="button" class="knopf" disabled={amount === 0} onClick={() => props.onLearnBoxes(boxes)}>
+              {amount === 0 ? "Kasten auswählen" : learnText(amount, mixing.mix)}
+            </button>
+          </StartRow>
+        }
+      >
+        <Boxes subject={plan.subject} day={day} chosen={boxes} onChoose={props.onBoxes} />
+      </Page>
+    );
+  }
   const { fresh, total } = countCards(chapters.flatMap((c) => c.cards), day);
   const numbered = chapters.some((c) => c.number !== null);
   return (
     <Page
-      title={plan.subject.title}
-      subtitle={examDateText(plan.subject.exam, plan.examIn)}
-      onBack={props.onBack}
-      messages={props.messages}
-      footer={<LearnButton plans={[plan]} onLearn={props.onLearn} onExtra={props.onExtra} />}
+      {...page}
+      footer={<LearnButton plans={[plan]} mixing={mixing} onLearn={props.onLearn} onExtra={props.onExtra} />}
     >
       <TodayBox plan={plan} />
       <div class="abschnitt">
