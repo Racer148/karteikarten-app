@@ -6,7 +6,7 @@ import { BOXES, sortIntoBoxes, type BoxId } from "../core/boxes";
 import { countCards, type Counts, type SubjectPlan } from "../core/plan";
 import type { CardRef } from "../core/session";
 import { groupChapters, type Chapter } from "../core/subjects";
-import { cardsText, examDateText, examText, newCardsText } from "./format";
+import { cardsText, examDateText, examText } from "./format";
 import { BackIcon, BoxIcon, CheckIcon, MixIcon, SettingsIcon } from "./icons";
 import type { syncStatus } from "./status";
 
@@ -52,7 +52,7 @@ function MessageList({ notice, moreNotices, onDismiss, warnings }: Messages) {
 }
 
 /** Title at the top, a list that scrolls, the main action at the bottom. */
-function Page(props: {
+export function Page(props: {
   title: string;
   subtitle?: string;
   onBack?: () => void;
@@ -187,7 +187,7 @@ export function Today(props: {
     <Page
       title="Heute"
       action={
-        <button type="button" class="rund-knopf" aria-label="Abgleich und Einstellungen" onClick={props.onSettings}>
+        <button type="button" class="rund-knopf" aria-label="Einstellungen" onClick={props.onSettings}>
           <SettingsIcon />
         </button>
       }
@@ -223,7 +223,7 @@ export function Today(props: {
 
 export function Archive(props: { plans: SubjectPlan[]; messages: Messages; onBack: () => void; onSubject: (key: string) => void }) {
   return (
-    <Page title="Archiv" subtitle="Zählt nicht zur Tagesmenge." onBack={props.onBack} messages={props.messages}>
+    <Page title="Archiv" onBack={props.onBack} messages={props.messages}>
       <ul class="liste">
         {props.plans.map((plan) => (
           <SubjectRow key={plan.subject.key} plan={plan} onOpen={() => props.onSubject(plan.subject.key)} />
@@ -282,7 +282,7 @@ function ChapterRow(props: {
   );
 }
 
-/** What the button at the bottom starts, and why these cards. */
+/** What the button at the bottom starts. */
 function TodayBox({ plan }: { plan: SubjectPlan }) {
   const due = plan.due.length;
   const fresh = plan.fresh.length;
@@ -290,32 +290,13 @@ function TodayBox({ plan }: { plan: SubjectPlan }) {
   return (
     <section class="heute-kasten">
       <h2>Heute dran</h2>
-      <dl>
-        {due > 0 && (
-          <div>
-            <dt class="faellig">{`${due} fällig`}</dt>
-            <dd>Schon gelernt, zum Wiederholen.</dd>
-          </div>
-        )}
-        {fresh > 0 && (
-          <div>
-            <dt class="neu">{`${fresh} neu`}</dt>
-            <dd>{`Noch nie gelernt. ${newCardsText(plan.examIn)}`}</dd>
-          </div>
-        )}
-      </dl>
+      <p>
+        {due > 0 && <span class="faellig">{`${due} fällig`}</span>}
+        {fresh > 0 && <span class="neu">{`${fresh} neu`}</span>}
+      </p>
     </section>
   );
 }
-
-const BOX_INTERVAL: Record<BoxId, string> = {
-  schlecht: "Abstand höchstens 1 Tag",
-  wackelig: "2 bis 3 Tage",
-  mittel: "4 bis 9 Tage",
-  gut: "10 bis 20 Tage",
-  sicher: "ab 3 Wochen",
-  neu: "Noch nie gelernt",
-};
 
 /** The cards by how well they are known; any number of boxes can be chosen. */
 function Boxes(props: { cards: CardRef[]; day: string; chosen: BoxId[]; onChoose: (boxes: BoxId[]) => void }) {
@@ -324,46 +305,37 @@ function Boxes(props: { cards: CardRef[]; day: string; chosen: BoxId[]; onChoose
   // Far more cards are new than learned: measured against them, the other bars would vanish.
   const largest = Math.max(1, ...BOXES.filter((b) => b.id !== "neu").map((b) => boxes[b.id].length));
   return (
-    <>
-      <ul class="kaesten">
-        {BOXES.map(({ id, name, number }) => {
-          const amount = boxes[id].length;
-          const { due } = countCards(boxes[id], props.day);
-          const on = chosen.includes(id);
-          return (
-            <li key={id}>
-              <label class={`kasten kasten-${id}${amount === 0 ? " kasten-leer" : ""}`}>
-                <input
-                  type="checkbox"
-                  checked={on && amount > 0}
-                  disabled={amount === 0}
-                  onChange={() => onChoose(on ? chosen.filter((b) => b !== id) : [...chosen, id])}
-                />
-                <span class="kasten-text">
-                  <span class="kasten-kopf">
-                    <span class="kasten-name">{number === null ? name : `${number} · ${name}`}</span>
-                    <span class="kasten-anzahl">{cardsText(amount)}</span>
-                  </span>
-                  {id !== "neu" && (
-                    <span class="kasten-balken" aria-hidden="true">
-                      <span style={{ width: `${(amount / largest) * 100}%` }} />
-                    </span>
-                  )}
-                  <span class="kasten-unter">
-                    <span>{BOX_INTERVAL[id]}</span>
-                    {due > 0 && <span class="faellig">{`${due} fällig`}</span>}
-                  </span>
+    <ul class="kaesten">
+      {BOXES.map(({ id, name, number }) => {
+        const amount = boxes[id].length;
+        const { due } = countCards(boxes[id], props.day);
+        const on = chosen.includes(id);
+        return (
+          <li key={id}>
+            <label class={`kasten kasten-${id}${amount === 0 ? " kasten-leer" : ""}`}>
+              <input
+                type="checkbox"
+                checked={on && amount > 0}
+                disabled={amount === 0}
+                onChange={() => onChoose(on ? chosen.filter((b) => b !== id) : [...chosen, id])}
+              />
+              <span class="kasten-text">
+                <span class="kasten-kopf">
+                  <span class="kasten-name">{number === null ? name : `${number} · ${name}`}</span>
+                  {due > 0 && <span class="faellig">{`${due} fällig`}</span>}
+                  <span class="kasten-anzahl">{cardsText(amount)}</span>
                 </span>
-              </label>
-            </li>
-          );
-        })}
-      </ul>
-      <p class="kasten-hinweis">
-        „Gut“ bringt eine Karte nach und nach weiter, „Schwer“ zurück, „Nochmal“ wieder in Kasten 1. Noch nicht fällige
-        Karten übst du hier nur, ihr Termin ändert sich nicht.
-      </p>
-    </>
+                {id !== "neu" && (
+                  <span class="kasten-balken" aria-hidden="true">
+                    <span style={{ width: `${(amount / largest) * 100}%` }} />
+                  </span>
+                )}
+              </span>
+            </label>
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 

@@ -135,15 +135,18 @@ const onHome = () => screen.findByRole("heading", { name: "Heute" });
 
 async function openSettings() {
   await onHome();
-  fireEvent.click(screen.getByRole("button", { name: "Abgleich und Einstellungen" }));
-  await waitFor(() => expect(document.querySelector(".blatt-ebene.offen")).not.toBeNull());
+  fireEvent.click(screen.getByRole("button", { name: "Einstellungen" }));
+  await screen.findByRole("heading", { name: "Einstellungen" });
 }
-/** Syncs through the settings sheet. */
+const back = () => fireEvent.click(screen.getByRole("button", { name: "Zurück" }));
+/** Syncs through the settings and goes back home. */
 async function syncNow() {
   await openSettings();
   fireEvent.click(await screen.findByRole("button", { name: "Jetzt abgleichen" }));
+  back();
+  await onHome();
 }
-const sheetStatus = () => document.querySelector(".blatt h2")!.textContent;
+const syncState = () => document.querySelector(".abgleich-lage")!.textContent;
 
 let visibility: DocumentVisibilityState = "visible";
 
@@ -366,6 +369,7 @@ describe("Heute", () => {
     renderApp(store);
     await openSettings();
     fireEvent.click(screen.getByRole("switch", { name: "Fächer im Archiv mitlernen" }));
+    back();
     expect(await screen.findByRole("button", { name: "4 Karten lernen" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Archiv/ })).toBeNull();
     expect(await row(/^Chemie/)).toBeTruthy();
@@ -381,9 +385,7 @@ describe("Heute", () => {
     expect(chapter.textContent).toBe("Kraft1 fällig20 neu");
     // Today's share and why, apart from all cards of the subject.
     const box = screen.getByRole("heading", { name: "Heute dran" }).parentElement!;
-    expect(box.textContent).toContain("1 fällig");
-    expect(box.textContent).toContain("2 neu");
-    expect(box.textContent).toContain("eine Woche vor der Prüfung");
+    expect(box.textContent).toBe("Heute dran1 fällig2 neu");
     expect(screen.getByText("1 von 21 gelernt")).toBeTruthy();
     fireEvent.click(chapter);
     expect(await screen.findByText("Alt")).toBeTruthy();
@@ -415,7 +417,7 @@ describe("Heute", () => {
       await rate(/^Gut/);
     }
     expect(await screen.findByRole("heading", { name: "Fertig für heute" })).toBeTruthy();
-    expect(screen.getByText("3 Karten gelernt. Das war deine Tagesmenge.")).toBeTruthy();
+    expect(screen.getByText("3 Karten gelernt")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Weitere neue Karten" }));
     await screen.findByText("Neu 3");
     expect(screen.getByText("1 / 2")).toBeTruthy();
@@ -456,10 +458,27 @@ describe("Heute", () => {
     expect(screen.getByRole("button", { name: "1 Karte lernen" })).toBeTruthy();
   });
 
-  it("erinnert in den Einstellungen daran, vor dem Lernen am Mac zu pullen", async () => {
+  it("die Erklärungen stehen zugeklappt in den Einstellungen, die Abstände passen zu den Kästen", async () => {
     renderApp(storeWith());
     await openSettings();
-    expect(screen.getByText("Vor dem Lernen am Mac in Obsidian Pull ausführen.")).toBeTruthy();
+    const topics = [...document.querySelectorAll("details")];
+    expect(topics.map((d) => d.querySelector("summary")!.textContent)).toEqual([
+      "Fällig und neu",
+      "Kästen",
+      "Übung",
+      "Bewerten und wischen",
+      "Mac und iPhone",
+    ]);
+    expect(topics.some((d) => d.open)).toBe(false);
+    expect(topics[4]!.textContent).toContain("Vor dem Lernen am Mac in Obsidian Pull ausführen.");
+    expect([...topics[1]!.querySelectorAll("dd")].map((el) => el.textContent)).toEqual([
+      "bis 1 Tag",
+      "2 bis 3 Tage",
+      "4 bis 9 Tage",
+      "10 bis 20 Tage",
+      "ab 21 Tagen",
+      "noch nie gelernt",
+    ]);
   });
 
   it("rechnet die Warteschlange ein (noch nicht hochgeladene Bewertungen überleben einen Neustart)", async () => {
@@ -724,7 +743,7 @@ describe("Kästen", () => {
   it("zeigt jeden Kasten mit Anzahl; der schlechteste ist gewählt, leere sind gesperrt", async () => {
     await openBoxes();
     expect(screen.getAllByRole("checkbox")).toHaveLength(6);
-    expect(box(/Schlecht/).closest("label")!.textContent).toBe("1 · Schlecht2 KartenAbstand höchstens 1 Tag1 fällig");
+    expect(box(/Schlecht/).closest("label")!.textContent).toBe("1 · Schlecht1 fällig2 Karten");
     expect(box(/Schlecht/).checked).toBe(true);
     expect(box(/Mittel/).disabled).toBe(true);
     expect(screen.getByRole("button", { name: "2 Karten lernen" })).toBeTruthy();
@@ -744,13 +763,13 @@ describe("Kästen", () => {
     await rate(/^Gut/);
     await screen.findByText("Schlecht später");
     await reveal();
-    expect(await screen.findByText("Nur Übung, der Termin am 18. Dezember bleibt.")).toBeTruthy();
+    expect(await screen.findByText("Übung")).toBeTruthy();
     expect([...document.querySelectorAll(".bewerten-text")].map((el) => el.textContent)).toEqual(["Nochmal", "Gewusst"]);
     await rate(/^Nochmal/);
     // Not known: it comes back, still without a rating.
     await reveal();
     await rate(/^Gewusst/);
-    expect(await screen.findByText("2 Karten gelernt. Davon 1 nur geübt.")).toBeTruthy();
+    expect(await screen.findByText("2 Karten gelernt")).toBeTruthy();
     expect(store.enqueue).toHaveBeenCalledTimes(1);
     expect(enqueued(store)[0]!.questionText).toContain("Schlecht fällig");
     fireEvent.click(screen.getByRole("button", { name: "Sitzung beenden" }));
@@ -815,7 +834,7 @@ describe("Kästen", () => {
     await screen.findByText("Gut später");
     await reveal();
     await rate(/^Gewusst/);
-    expect(await screen.findByText("1 Karte geübt.")).toBeTruthy();
+    expect(await screen.findByText("1 Karte geübt")).toBeTruthy();
     expect(store.enqueue).not.toHaveBeenCalled();
   });
 });
@@ -1105,11 +1124,11 @@ describe("Synchronisieren", () => {
     expect(await screen.findByText("1 Antwort wartet", { selector: ".lage" })).toBeTruthy();
   });
 
-  it("ist alles in Ordnung, sagt nur das Blatt „Alles hochgeladen“ und gleicht auf Wunsch ab", async () => {
+  it("ist alles in Ordnung, sagen nur die Einstellungen „Alles hochgeladen“ und gleicht auf Wunsch ab", async () => {
     renderApp(storeWith());
     await waitFor(() => expect(fake.engine.sync).toHaveBeenCalledTimes(1));
     await openSettings();
-    await waitFor(() => expect(sheetStatus()).toBe("Alles hochgeladen"));
+    await waitFor(() => expect(syncState()).toBe("Alles hochgeladen"));
     expect(document.querySelector(".lage")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Jetzt abgleichen" }));
     await waitFor(() => expect(fake.engine.sync).toHaveBeenCalledTimes(2));
@@ -1182,14 +1201,14 @@ describe("Synchronisieren", () => {
     fake.engine.sync.mockImplementationOnce(() => new Promise<SyncReport>((resolve) => (finish = () => resolve(ok()))));
     renderApp(storeWith());
     await waitFor(() => expect(fake.engine.sync).toHaveBeenCalledTimes(1));
-    await onHome();
-    await waitFor(() => expect(sheetStatus()).toBe("Gleiche ab …"));
+    await openSettings();
+    await waitFor(() => expect(syncState()).toBe("Gleiche ab …"));
     window.dispatchEvent(new Event("online"));
     window.dispatchEvent(new Event("online"));
     document.dispatchEvent(new Event("visibilitychange"));
     finish();
     await waitFor(() => expect(fake.engine.sync).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(sheetStatus()).toBe("Alles hochgeladen"));
+    await waitFor(() => expect(syncState()).toBe("Alles hochgeladen"));
     await new Promise((r) => setTimeout(r, 30));
     expect(fake.engine.sync).toHaveBeenCalledTimes(2);
   });

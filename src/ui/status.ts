@@ -1,7 +1,7 @@
 /**
  * The state of the sync in words: what is waiting for upload, whether the last sync failed,
  * and why. The home screen shows it only if something is pending or wrong; the settings
- * sheet always does. Tapping it syncs, or opens the setup when the key is the problem.
+ * always do. Tapping it syncs, or opens the setup when the key is the problem.
  */
 
 import type { DroppedReview } from "../sync/engine";
