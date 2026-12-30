@@ -28,7 +28,7 @@ import { formatTime } from "./format";
 import { Archive, SubjectPage, Today, type Messages, type Notice } from "./Home";
 import { Review } from "./Review";
 import { Setup, type Connection } from "./Setup";
-import { SettingsSheet } from "./Sheet";
+import { Settings } from "./Settings";
 import { droppedMessage, needsSetup, syncStatus, type SyncState } from "./status";
 
 export type Engine = Pick<SyncEngine, "refresh" | "upload" | "sync">;
@@ -96,6 +96,7 @@ type Place =
     };
 type Screen =
   | Place
+  | { kind: "einstellungen" }
   | {
       kind: "lernen";
       /** New for every session. */
@@ -140,7 +141,6 @@ export function App({
   const [sync, setSync] = useState<SyncState>({ busy: false, pending: 0, online: isOnline(), error: null, progress: null });
   const [writeBlocked, setWriteBlocked] = useState<string[]>([]);
   const [notices, setNotices] = useState<Notice[]>([]);
-  const [sheetOpen, setSheetOpen] = useState(false);
   /** The rating that can still be taken back. */
   const [undoable, setUndoable] = useState<string | null>(null);
   /** The counts include the finished session. */
@@ -526,7 +526,6 @@ export function App({
     patchSync({ error: null, progress: null });
     setWriteBlocked([]);
     setScreen(HOME);
-    setSheetOpen(false);
     phaseRef.current = "app";
     setPhase({ kind: "app" });
     prefetchWanted.current = false;
@@ -681,33 +680,39 @@ export function App({
     );
   }
 
-  return (
-    <div class="app">
-      <div class="app-inhalt" inert={sheetOpen}>
-        <Today
-          plans={active}
-          archived={archived}
-          status={quiet ? null : status}
-          messages={messages}
-          onStatus={onStatus}
-          onSettings={() => setSheetOpen(true)}
-          onSubject={(key) => setScreen({ kind: "fach", key, from: "heute" })}
-          onArchive={() => setScreen({ kind: "archiv" })}
-          onLearn={() => learnPlans(active, null, HOME)}
-          onExtra={() => learnExtra(active, HOME)}
+  if (screen.kind === "einstellungen") {
+    return (
+      <div class="app">
+        <Settings
+          status={status.text}
+          lastSync={data.lastSync ? formatTime(data.lastSync, clock) : null}
+          busy={sync.busy}
           mixing={mixing}
+          includeArchive={data.includeArchive}
+          messages={messages}
+          onIncludeArchive={(includeArchive) => setPreference({ includeArchive })}
+          onSync={onStatus}
+          onSetup={() => openSetup(null)}
+          onBack={() => setScreen(HOME)}
         />
       </div>
-      <SettingsSheet
-        open={sheetOpen}
-        status={status.text}
-        lastSync={data.lastSync ? formatTime(data.lastSync, clock) : null}
-        busy={sync.busy}
-        includeArchive={data.includeArchive}
-        onIncludeArchive={(includeArchive) => setPreference({ includeArchive })}
-        onSync={onStatus}
-        onSetup={() => openSetup(null)}
-        onClose={() => setSheetOpen(false)}
+    );
+  }
+
+  return (
+    <div class="app">
+      <Today
+        plans={active}
+        archived={archived}
+        status={quiet ? null : status}
+        messages={messages}
+        onStatus={onStatus}
+        onSettings={() => setScreen({ kind: "einstellungen" })}
+        onSubject={(key) => setScreen({ kind: "fach", key, from: "heute" })}
+        onArchive={() => setScreen({ kind: "archiv" })}
+        onLearn={() => learnPlans(active, null, HOME)}
+        onExtra={() => learnExtra(active, HOME)}
+        mixing={mixing}
       />
     </div>
   );

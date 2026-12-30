@@ -24,6 +24,8 @@ Nach dem ersten Laden geht alles auch offline. Bewertungen werden gesammelt und 
 
 ## 3. Lernen
 
+Die wichtigsten Erklärungen stehen auch in der App: **Einstellungen** (oben rechts auf „Heute“) → „So funktioniert es“.
+
 **Heute** zeigt jedes laufende Fach, das Karten hat, mit den Tagen bis zur Prüfung, den fälligen Karten und den neuen für heute. Der Knopf unten startet alles zusammen: erst die fälligen, dann die neuen, das Fach mit der nächsten Prüfung zuerst.
 
 - **Neue Karten pro Tag** rechnet die App so aus, dass du sieben Tage vor der Prüfung alle neuen Karten gesehen hast. Den Termin liest sie aus `prüfungstermin` in der `_Übersicht.md` des Fachs. Ohne Termin schlägt sie keine neuen vor.

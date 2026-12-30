@@ -14,7 +14,7 @@ import type { SrSettings } from "../core/settings";
 import type { PendingReview } from "../core/writer";
 import { hydrateImages, renderMarkdown, type CachingImageResolver } from "../render/markdown";
 import { colourCloze, colourTerms } from "../render/terms";
-import { cardsText, practiceText, ratingText } from "./format";
+import { cardsText, ratingText } from "./format";
 import { CheckIcon, CloseIcon, CrossIcon, UndoIcon } from "./icons";
 import { attachSwipe, reducedMotion, type Direction, type Swipe } from "./swipe";
 
@@ -442,7 +442,7 @@ export function Review(props: {
             </div>
           </div>
           <footer class="unten">
-            {revealed && practice && <p class="uebung">{practiceText(showing.ref.card.schedule!.due)}</p>}
+            {revealed && practice && <p class="uebung">Übung</p>}
             {revealed ? (
               <div class={`bewertung${practice ? " bewertung-uebung" : ""}`}>
                 {RATINGS.filter(({ r }) => !practice || r === Rating.Again || r === Rating.Good).map(({ r, key, cls }) => (
@@ -487,16 +487,14 @@ function Finish(props: {
   const { total, practised, name, rest } = props;
   const all = rest === 0;
   const title = all ? "Fertig für heute" : name === null ? "Geschafft" : `${name} geschafft`;
-  const onlyPractice = practised > 0 && practised === total;
-  const share = practised > 0 && !onlyPractice ? ` Davon ${practised} nur geübt.` : "";
-  const learned = `${cardsText(total)} ${onlyPractice ? "geübt" : "gelernt"}.${share}`;
+  const learned = `${cardsText(total)} ${practised > 0 && practised === total ? "geübt" : "gelernt"}`;
   return (
     <>
       <div class="fertig">
         <h1 ref={props.headingRef} tabIndex={-1}>
           {rest === null ? "Geschafft" : title}
         </h1>
-        <p class="gedaempft">{all && name === null ? `${learned} Das war deine Tagesmenge.` : learned}</p>
+        <p class="gedaempft">{learned}</p>
       </div>
       <footer class="unten">
         {rest !== null && rest > 0 && (

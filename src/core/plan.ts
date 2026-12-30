@@ -9,7 +9,7 @@ import type { SrSettings } from "./settings";
 import type { Subject } from "./subjects";
 
 /** The last days before the exam are for reviewing, not for new cards. */
-export const REVIEW_DAYS = 7;
+const REVIEW_DAYS = 7;
 /** Size of an extra round if no subject has a daily amount. */
 const EXTRA_WITHOUT_PLAN = 10;
 
